@@ -1,18 +1,17 @@
 -- ╔══════════════════════════════════════════════════════════════════╗
--- ║        OLLIE HUB v18  ·  Project Delta  ·  7336302630          ║
+-- ║        OLLIE HUB v19  ·  Project Delta  ·  7336302630          ║
 -- ║        Delta Executor / Mobile  ·  Rayfield GUI  ·  Luau        ║
 -- ║                                                                  ║
--- ║  Changelog vs v17:                                               ║
+-- ║  Changelog vs v18 (loot purge patch):                           ║
 -- ║  ИСПРАВЛЕНО:                                                     ║
--- ║  • [БАГ] ESP ящиков не пропадало: watchContainer использовал    ║
--- ║    pcall на весь блок — ошибка в GetAttributeChangedSignal       ║
--- ║    глотилась, соединение не создавалось → теперь pcall только   ║
--- ║    на GetAttributeChangedSignal отдельно, с fallback-флагом      ║
--- ║  • drawLootLayer: итерация pairs + killLootDraw модифицировала   ║
--- ║    таблицу — собираем dead-лист сначала, потом чистим           ║
--- ║  • updateLootCache: контейнеры без атрибута CanSpawnLoot теперь ║
--- ║    не роняют watchContainer                                       ║
--- ║  • AttrConns: старые соединения чистятся при переподключении     ║
+-- ║  • ESP контейнера/трупа пропадает при открытии — ProximityPrompt║
+-- ║    и ClickDetector теперь хукаются (PromptTriggered/MouseClick)  ║
+-- ║  • ChildRemoved больше не убивает ESP при серверной инициализации║
+-- ║    — проверяет PlayerOpened[c] перед удалением                  ║
+-- ║  • Трупы: добавлен watchContainer + OpenedContainers blacklist  ║
+-- ║  • cleanWatchedContainers: чистит OpenedContainers/PlayerOpened ║
+-- ║  • hookPrompt: нет дублирующей инициализации PromptConns в cd   ║
+-- ║  • StopHub: отключает PromptConns и чистит weak-таблицы         ║
 -- ║  ИЗМЕНЕНО:                                                        ║
 -- ║  • Лут ESP — 3 категории по типу ящика:                         ║
 -- ║    Военные (Military/Weapon/Ammo/Gun) → жёлтые круги            ║
@@ -24,7 +23,7 @@
 -- ╚══════════════════════════════════════════════════════════════════╝
 
 -- Language: Luau | Platform: Roblox (Delta Executor, Mobile)
--- Target: Project Delta (Place 7336302630) | Build: v18
+-- Target: Project Delta (Place 7336302630) | Build: v19
 
 local Players    = game:GetService("Players")
 local Workspace  = game:GetService("Workspace")
@@ -36,7 +35,7 @@ local LP         = Players.LocalPlayer
 
 -- ── Drawing availability ──────────────────────────────────
 local D = Drawing
-if not D then warn("[OLLIE HUB v18] Drawing API недоступен"); return end
+if not D then warn("[OLLIE HUB v19] Drawing API недоступен"); return end
 
 local FONT = Drawing.Fonts
     and (Drawing.Fonts.Plex or Drawing.Fonts.Monospace or Drawing.Fonts.UI)
@@ -513,8 +512,13 @@ local LootCache={}
 local LootDraw={}            -- объявлен ДО watchContainer
 local WatchedContainers={}
 local AttrConns={}
+local PromptConns={}
 local lastWatchClean=0
 local WATCH_CLEAN_INT=10
+
+-- Weak-таблицы: GC сам уберёт мёртвые ключи
+local OpenedContainers = setmetatable({}, {__mode = "k"})
+local PlayerOpened     = setmetatable({}, {__mode = "k"})
 
 -- ── killLootDraw: объявлен ПЕРВЫМ ─────────────────────────
 -- v18 FIX: собираем dead-лист отдельно, не модифицируем при итерации
@@ -535,53 +539,98 @@ local function killLootDrawDead()
     for _,obj in ipairs(dead) do killLootDraw(obj) end
 end
 
--- ── watchContainer v18 FIX ────────────────────────────────
--- pcall только на GetAttributeChangedSignal, не на весь блок
--- → ошибка «атрибута нет» не глотает соединение
-local function watchContainer(c)
+-- ── purgeContainer ────────────────────────────────────────
+local function purgeContainer(obj, markOpened)
+    if not obj then return end
+    if markOpened then OpenedContainers[obj] = true end
+    PlayerOpened[obj] = nil
+    LootCache[obj]    = nil
+    killLootDraw(obj)
+end
+
+-- ── hookPrompt: ProximityPrompt / ClickDetector хук ──────
+local function hookPrompt(c)
+    if PromptConns[c] then return true end
+
+    local prompt = c:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if prompt then
+        local ok = pcall(function()
+            PromptConns[c] = PromptConns[c] or {}
+            local conn = prompt.PromptTriggered:Connect(function(_player)
+                PlayerOpened[c] = true
+                purgeContainer(c, true)
+            end)
+            table.insert(PromptConns[c], conn)
+        end)
+        if ok then return true end
+    end
+
+    local cd = c:FindFirstChildWhichIsA("ClickDetector", true)
+    if cd then
+        local ok = pcall(function()
+            PromptConns[c] = PromptConns[c] or {}
+            local conn = cd.MouseClick:Connect(function(_player)
+                PlayerOpened[c] = true
+                purgeContainer(c, true)
+            end)
+            table.insert(PromptConns[c], conn)
+        end)
+        if ok then return true end
+    end
+
+    return false
+end
+
+-- ── hookContainerAttrs: атрибуты + Inventory ─────────────
+local function hookContainerAttrs(c)
     if WatchedContainers[c] then return end
     WatchedContainers[c] = true
 
-    -- Пробуем подписаться на сигнал атрибута
-    local conn_ok, conn_err = pcall(function()
-        local conn = c:GetAttributeChangedSignal("CanSpawnLoot"):Connect(function()
-            if CFG.RemoveWhenOpened and c:GetAttribute("CanSpawnLoot") == false then
-                LootCache[c] = nil
-                killLootDraw(c)   -- моментальное удаление ESP
-            end
-        end)
-        table.insert(AttrConns, conn)
-    end)
-    -- conn_ok == false означает: атрибута "CanSpawnLoot" нет у этого контейнера
-    -- Пробуем альтернативный атрибут "IsOpened" / "Opened"
-    if not conn_ok then
+    local hasCSL = c:GetAttribute("CanSpawnLoot") ~= nil
+    if hasCSL then
         pcall(function()
-            local conn = c:GetAttributeChangedSignal("IsOpened"):Connect(function()
-                if CFG.RemoveWhenOpened and c:GetAttribute("IsOpened") == true then
-                    LootCache[c] = nil
-                    killLootDraw(c)
+            local conn = c:GetAttributeChangedSignal("CanSpawnLoot"):Connect(function()
+                if c:GetAttribute("CanSpawnLoot") == false then
+                    purgeContainer(c, true)
                 end
             end)
             table.insert(AttrConns, conn)
         end)
     end
 
-    -- Fallback: ChildRemoved на Inventory (контейнер полностью опустел)
+    -- IsOpened — только когда CanSpawnLoot вообще нет
+    local hasIO = c:GetAttribute("IsOpened") ~= nil
+    if hasIO and not hasCSL then
+        pcall(function()
+            local conn = c:GetAttributeChangedSignal("IsOpened"):Connect(function()
+                if c:GetAttribute("IsOpened") == true then
+                    purgeContainer(c, true)
+                end
+            end)
+            table.insert(AttrConns, conn)
+        end)
+    end
+
+    -- Inventory.ChildRemoved — ТОЛЬКО для контейнера открытого игроком
     local inv = c:FindFirstChild("Inventory")
     if inv then
         local conn2 = inv.ChildRemoved:Connect(function()
-            if CFG.RemoveWhenOpened then
-                -- небольшая задержка чтобы инвентарь успел обновиться
-                task.delay(0.05, function()
-                    if inv and #inv:GetChildren() == 0 then
-                        LootCache[c] = nil
-                        killLootDraw(c)
-                    end
-                end)
-            end
+            task.delay(0.05, function()
+                if inv and inv.Parent
+                   and PlayerOpened[c]
+                   and #inv:GetChildren() == 0 then
+                    purgeContainer(c, true)
+                end
+            end)
         end)
         table.insert(AttrConns, conn2)
     end
+end
+
+-- ── watchContainer: единая точка входа ───────────────────
+local function watchContainer(c)
+    hookContainerAttrs(c)
+    hookPrompt(c)
 end
 
 local function cleanWatchedContainers()
@@ -593,9 +642,17 @@ local function cleanWatchedContainers()
         if not c or not c.Parent then dead[#dead+1]=c end
     end
     for _,c in ipairs(dead) do
-        WatchedContainers[c]=nil
-        LootCache[c]=nil
+        WatchedContainers[c]  = nil
+        OpenedContainers[c]   = nil
+        PlayerOpened[c]       = nil
+        LootCache[c]          = nil
         killLootDraw(c)
+        if PromptConns[c] then
+            for _, conn in ipairs(PromptConns[c]) do
+                pcall(function() conn:Disconnect() end)
+            end
+            PromptConns[c] = nil
+        end
     end
 end
 
@@ -607,16 +664,21 @@ local function updateLootCache()
     local root=Workspace:FindFirstChild("Containers")
     if root and CFG.ShowContainers then
         for _,c in ipairs(root:GetChildren()) do
-            -- v18: watchContainer ПЕРЕД любыми проверками
+            -- Чёрный список — уже открытые
+            if OpenedContainers[c] then continue end
+
+            -- watchContainer ПЕРВЫМ — до любых проверок атрибутов
             pcall(watchContainer, c)
 
             if CFG.RemoveWhenOpened then
-                -- проверяем оба возможных атрибута
                 local csl = c:GetAttribute("CanSpawnLoot")
                 local iop = c:GetAttribute("IsOpened")
-                if csl == false then continue end
-                if iop == true  then continue end
-                -- если CanSpawnLoot вообще нет — проверяем инвентарь
+                if csl == false then
+                    OpenedContainers[c] = true; killLootDraw(c); continue
+                end
+                if iop == true then
+                    OpenedContainers[c] = true; killLootDraw(c); continue
+                end
                 if csl == nil then
                     local inv2 = c:FindFirstChild("Inventory")
                     if inv2 and #inv2:GetChildren() == 0 then continue end
@@ -628,7 +690,6 @@ local function updateLootCache()
             local cname=cleanName(c:GetAttribute("DisplayName"), c.Name)
             local cat=containerCategory(cname)
 
-            -- фильтр по категории
             if cat=="military" and not CFG.ShowMilitary then continue end
             if cat=="medical"  and not CFG.ShowMedical  then continue end
             if cat=="hidden"   and not CFG.ShowHidden   then continue end
@@ -643,16 +704,25 @@ local function updateLootCache()
     local droots=Workspace:FindFirstChild("DroppedItems")
     if droots then
         for _,dr in ipairs(droots:GetChildren()) do
+            if OpenedContainers[dr] then continue end
+
             local pos=getPos(dr); if not pos then continue end
             local dm=distM(pos); if dm>maxD then continue end
             local name=cleanName(dr:GetAttribute("DisplayName"),dr.Name)
             local isCorpse=dr:FindFirstChildOfClass("Humanoid")~=nil
             local inv=dr:FindFirstChild("Inventory")
             local cnt=inv and #inv:GetChildren() or 0
-            local val=invValue(inv)
+
             if isCorpse then
                 if not CFG.ShowCorpses then continue end
-                if cnt==0 and CFG.RemoveWhenOpened then continue end
+                -- watchContainer на труп — хукаем prompt и атрибуты
+                pcall(watchContainer, dr)
+                if CFG.RemoveWhenOpened
+                   and dr:GetAttribute("CanSpawnLoot") == false then
+                    OpenedContainers[dr] = true
+                    killLootDraw(dr)
+                    continue
+                end
                 newCache[dr]={pos=pos,col=CFG.ColCorpse,ltype="corpse",dist=dm,distStr=dm.."m",
                               label=name.." "..cnt.."шт"}
             else
@@ -1398,6 +1468,11 @@ function StopHub()
     for obj in pairs(LootDraw) do killLootDraw(obj) end; LootDraw={}; LootCache={}
     for _,c in ipairs(AttrConns) do pcall(function() c:Disconnect() end) end
     table.clear(AttrConns); table.clear(WatchedContainers)
+    table.clear(OpenedContainers); table.clear(PlayerOpened)
+    for _, conns in pairs(PromptConns) do
+        for _, conn in ipairs(conns) do pcall(function() conn:Disconnect() end) end
+    end
+    PromptConns={}
     for _,l in pairs(LookLines) do kill(l) end; LookLines={}
     for char in pairs(ChamObjs) do removeChams(char) end; ChamObjs={}
     for _,entry in ipairs(HM_LINES) do for _,l in ipairs(entry.lines) do l.Visible=false end end
@@ -1423,12 +1498,12 @@ do
         return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
     end)
     if ok and lib then RF=lib
-    else warn("[OLLIE HUB v18] Rayfield недоступен"); StartHub(); return end
+    else warn("[OLLIE HUB v19] Rayfield недоступен"); StartHub(); return end
 end
 
 local Win=RF:CreateWindow({
-    Name="OLLIE HUB  v18", LoadingTitle="OLLIE HUB",
-    LoadingSubtitle="Project Delta  v18", Theme="Default",
+    Name="OLLIE HUB  v19", LoadingTitle="OLLIE HUB",
+    LoadingSubtitle="Project Delta  v19", Theme="Default",
     ToggleUIKeybind="K", ConfigurationSaving={Enabled=false},
     Discord={Enabled=false}, KeySystem=false,
 })
@@ -1580,10 +1655,10 @@ T5:CreateLabel("Прочие           → серый кружок")
 T5:CreateLabel("Формат: кружок + дистанция того же цвета")
 
 T5:CreateSection("Инфо")
-T5:CreateLabel("OLLIE HUB v18  |  Project Delta")
+T5:CreateLabel("OLLIE HUB v19  |  Project Delta")
 T5:CreateLabel("Toggle UI: K     Aimbot: ПКМ")
-T5:CreateLabel("Fix: ESP ящика исчезает мгновенно")
-T5:CreateLabel("Fix: 3 fallback на открытие контейнера")
-T5:CreateLabel("Fix: dead-лист при чистке LootDraw")
+T5:CreateLabel("Fix: ProximityPrompt/ClickDetector хук")
+T5:CreateLabel("Fix: ChildRemoved только при PlayerOpened")
+T5:CreateLabel("Fix: трупы — watchContainer + blacklist")
 
 StartHub()
