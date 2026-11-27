@@ -311,7 +311,7 @@ local function getScreenBox(char)
     local botSp = Vector2.new(spBot.X, math.max(spTop.Y, spBot.Y))
     local h = math.abs(botSp.Y - topSp.Y)
     if h < 4 then return nil end  -- минимум 4px — иначе точно за горизонтом
-    local w  = h * 0.48
+    local w  = h * 0.6
     local cx = (topSp.X + botSp.X) * 0.5
     return {
         x=cx-w*0.5, y=topSp.Y, w=w, h=h,
