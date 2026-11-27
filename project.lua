@@ -1,19 +1,22 @@
 -- ╔══════════════════════════════════════════════════════════════════╗
--- ║        OLLIE HUB v21  ·  Project Delta  ·  7336302630          ║
+-- ║        OLLIE HUB v23  ·  Project Delta  ·  7336302630          ║
 -- ║        Delta Executor / Mobile  ·  Rayfield GUI  ·  Luau        ║
 -- ║                                                                  ║
--- ║  Changelog vs v20:                                               ║
+-- ║  Changelog vs v22:                                               ║
 -- ║  ИСПРАВЛЕНО:                                                     ║
--- ║  • Дистанция ESP: MaxDistPlayer 500→600, MaxDistNPC 400→500      ║
--- ║    (значения по умолчанию теперь совпадают с заявленными)        ║
--- ║  • Мигание ESP: порог 4→8 кадров, fade-out с 3-го кадра         ║
--- ║    (плавное угасание вместо резкого hide; _offFrames сбрасывается ║
--- ║     немедленно при любом валидном box)                           ║
--- ║  Всё остальное (лут, GUI, radar, aimbot) без изменений          ║
+-- ║  • ESP НЕ МИГАЕТ: убран весь механизм fade/_offFrames/          ║
+-- ║    HIDE_FRAME_THRESH. getScreenBox теперь проверяет только      ║
+-- ║    Z>0 (перед камерой), без on-screen проверки — box            ║
+-- ║    показывается пока цель в дистанции, точка.                   ║
+-- ║  • Дистанция в STUDS (не метры): distStu = Magnitude без        ║
+-- ║    множителя 0.28. MaxDistPlayer=600, MaxDistNPC=500 studs.     ║
+-- ║    Слайдеры GUI обновлены: суффикс "st" вместо "m".            ║
+-- ║  • Новые контейнеры (v22) получают те же хуки watchContainer    ║
+-- ║    → исчезают при открытии точно как старые.                    ║
 -- ╚══════════════════════════════════════════════════════════════════╝
 
 -- Language: Luau | Platform: Roblox (Delta Executor, Mobile)
--- Target: Project Delta (Place 7336302630) | Build: v21
+-- Target: Project Delta (Place 7336302630) | Build: v23
 
 local Players    = game:GetService("Players")
 local Workspace  = game:GetService("Workspace")
@@ -25,7 +28,7 @@ local LP         = Players.LocalPlayer
 
 -- ── Drawing availability ──────────────────────────────────
 local D = Drawing
-if not D then warn("[OLLIE HUB v19] Drawing API недоступен"); return end
+if not D then warn("[OLLIE HUB v22] Drawing API недоступен"); return end
 
 local FONT = Drawing.Fonts
     and (Drawing.Fonts.Plex or Drawing.Fonts.Monospace or Drawing.Fonts.UI)
@@ -39,19 +42,33 @@ end)
 -- Категории контейнеров v18
 -- ══════════════════════════════════════════════════════════
 -- Возвращает: "military" | "medical" | "hidden" | "other"
-local MILITARY_KEYS = {"Military","Weapon","Ammo","Gun","Rifle","Pistol","Army","Soldier","Tactical","Crate"}
-local MEDICAL_KEYS  = {"Med","Food","Water","Eat","Heal","Health","Pharmacy","Aid","Drink","Kitchen","Grocery"}
+-- Расширенные ключи на основе всех контейнеров Project Delta (wiki)
+local MILITARY_KEYS = {
+    "Military","Weapon","Ammo","Gun","Rifle","Pistol","Army","Soldier","Tactical","Crate",
+    "ABPOPA","Grenade","Satchel","Toolbox","KGB","Modification","Bench","Station",
+    "Shipping","Safe","Filing","Cabinet","Locker","Arsenal","Armory","Box",
+}
+local MEDICAL_KEYS  = {
+    "Med","Food","Water","Eat","Heal","Health","Pharmacy","Aid","Drink","Kitchen","Grocery",
+    "Fridge","Bag","Sports","Medkit","Drug","Consumable",
+}
+local CIVILIAN_KEYS = {
+    "Cash","Register","Till","Shelf","Rack","Store","Shop","Market",
+}
 
 local function containerCategory(name)
     if not name then return "other" end
     local lo = name:lower()
-    if lo:find("hidden") then return "hidden" end
-    for _, k in ipairs(MILITARY_KEYS) do
-        if name:find(k) or lo:find(k:lower()) then return "military" end
-    end
+    if lo:find("hidden") or lo:find("cache") then return "hidden" end
+    -- Медицина / еда — проверяем первой (Med Bag и т.д.)
     for _, k in ipairs(MEDICAL_KEYS) do
-        if name:find(k) or lo:find(k:lower()) then return "medical" end
+        if lo:find(k:lower()) then return "medical" end
     end
+    -- Военное
+    for _, k in ipairs(MILITARY_KEYS) do
+        if lo:find(k:lower()) then return "military" end
+    end
+    -- Гражданское (касса, стеллаж) — показываем как "other" серым
     return "other"
 end
 
@@ -221,11 +238,14 @@ local function inFront(world)
 end
 
 -- ── Helpers ───────────────────────────────────────────────
-local function distM(pos)
+-- v23: дистанция в STUDS (без ×0.28). MaxDistPlayer/NPC тоже в studs.
+local function distStu(pos)
     local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
-    if not hrp then return 9999 end
-    return math.round((hrp.Position - pos).Magnitude * 0.28)
+    if not hrp then return 99999 end
+    return math.round((hrp.Position - pos).Magnitude)
 end
+-- Псевдоним для обратной совместимости внутри файла
+local distM = distStu
 
 local function getHRP()
     local c = LP.Character
@@ -272,14 +292,23 @@ local function getScreenBox(char)
     local head = char:FindFirstChild("Head")
     local hrp  = char:FindFirstChild("HumanoidRootPart")
     if not head or not hrp then return nil end
+
+    -- v23: проверяем только Z>0 (перед камерой), НЕ on-screen.
+    -- Это означает: если персонаж спереди камеры — box рисуем всегда,
+    -- даже если он частично за краем экрана. Мигания нет.
+    if not Cam then return nil end
     local headTop = head.Position + Vector3.new(0, head.Size.Y * 0.5 + 0.15, 0)
-    local hrpBot  = hrp.Position  - Vector3.new(0, 2.65, 0)
-    if not inFront(headTop) or not inFront(hrpBot) then return nil end
-    local topSp, topOn = w2s(headTop)
-    local botSp, botOn = w2s(hrpBot)
-    if not topOn or not botOn then return nil end
+    local hrpBot  = hrp.Position  - Vector3.new(0, 1.1, 0)
+
+    local spTop = Cam:WorldToViewportPoint(headTop)
+    local spBot = Cam:WorldToViewportPoint(hrpBot)
+    -- Оба должны быть спереди камеры (Z > 0)
+    if spTop.Z <= 0 or spBot.Z <= 0 then return nil end
+
+    local topSp = Vector2.new(spTop.X, spTop.Y)
+    local botSp = Vector2.new(spBot.X, spBot.Y)
     local h = botSp.Y - topSp.Y
-    if h < 10 then return nil end
+    if h < 4 then return nil end  -- минимум 4px — иначе точно за горизонтом
     local w  = h * 0.48
     local cx = (topSp.X + botSp.X) * 0.5
     return {
@@ -676,44 +705,92 @@ local function cleanWatchedContainers()
 end
 
 -- ── updateLootCache ───────────────────────────────────────
+-- FIX v22: добавлены дополнительные папки Workspace для поиска контейнеров.
+-- По вики Project Delta контейнеры могут лежать в:
+--   Workspace.Containers  (основная папка)
+--   Workspace.Map / Workspace.World / Workspace.Level (вложенные в карту)
+-- Также сканируем Workspace рекурсивно по атрибуту CanSpawnLoot.
+
+local CONTAINER_SCAN_ROOTS = {
+    "Containers", "Map", "World", "Level", "Props", "Loot", "Objects", "Interactables",
+}
+
+-- Быстрая проверка: является ли объект лутабельным контейнером игры
+local function isLootContainer(obj)
+    if not obj:IsA("Model") and not obj:IsA("BasePart") then return false end
+    -- Прямой атрибут от сервера
+    local csl = obj:GetAttribute("CanSpawnLoot")
+    if csl ~= nil then return true end
+    -- Имя совпадает с известными контейнерами Project Delta
+    local lo = obj.Name:lower()
+    local KNOWN = {
+        "military box","military crate","med bag","medical bag","satchel bag","kgb satchel",
+        "sports bag","shipping crate","abpopa box","abpopa crate","grenade crate",
+        "filing cabinet","cash register","fridge","safe","toolbox",
+        "modification station","modification bench","hidden cache",
+    }
+    for _,k in ipairs(KNOWN) do
+        if lo:find(k,1,true) then return true end
+    end
+    -- Fallback: есть Inventory — значит лутабельный
+    if obj:FindFirstChild("Inventory") then return true end
+    return false
+end
+
+local function scanContainerFolder(folder, newCache, maxD)
+    if not folder then return end
+    for _,c in ipairs(folder:GetChildren()) do
+        if OpenedContainers[c] then continue end
+        if not isLootContainer(c) then
+            -- Проверяем вложенные папки на один уровень
+            if c:IsA("Folder") or c:IsA("Model") then
+                scanContainerFolder(c, newCache, maxD)
+            end
+            continue
+        end
+
+        pcall(watchContainer, c)
+
+        if CFG.RemoveWhenOpened then
+            local csl = c:GetAttribute("CanSpawnLoot")
+            local iop = c:GetAttribute("IsOpened")
+            if csl == false then
+                OpenedContainers[c] = true; killLootDraw(c); continue
+            end
+            if iop == true then
+                OpenedContainers[c] = true; killLootDraw(c); continue
+            end
+        end
+
+        local pos=getPos(c); if not pos then continue end
+        local d=distM(pos); if d>maxD then continue end
+        local cname=cleanName(c:GetAttribute("DisplayName"), c.Name)
+        local cat=containerCategory(cname)
+
+        if cat=="military" and not CFG.ShowMilitary then continue end
+        if cat=="medical"  and not CFG.ShowMedical  then continue end
+        if cat=="hidden"   and not CFG.ShowHidden   then continue end
+        if cat=="other"    and not CFG.ShowOther    then continue end
+
+        local col=CAT_COLOR[cat]
+        newCache[c]={pos=pos, col=col, ltype="container", cat=cat, dist=d, distStr=d.."st"}
+    end
+end
+
 local function updateLootCache()
     local newCache={}
     local maxD=CFG.LootMaxDist
 
-    local root=Workspace:FindFirstChild("Containers")
-    if root and CFG.ShowContainers then
-        for _,c in ipairs(root:GetChildren()) do
-            -- Чёрный список — уже открытые
-            if OpenedContainers[c] then continue end
-
-            -- watchContainer ПЕРВЫМ — до любых проверок атрибутов
-            pcall(watchContainer, c)
-
-            if CFG.RemoveWhenOpened then
-                local csl = c:GetAttribute("CanSpawnLoot")
-                local iop = c:GetAttribute("IsOpened")
-                if csl == false then
-                    OpenedContainers[c] = true; killLootDraw(c); continue
-                end
-                if iop == true then
-                    OpenedContainers[c] = true; killLootDraw(c); continue
-                end
-                -- инвентарь НЕ проверяем: лут загружается лишь при подходе,
-                -- пустой Inventory в начале — норма, не признак открытия
-            end
-
-            local pos=getPos(c); if not pos then continue end
-            local d=distM(pos); if d>maxD then continue end
-            local cname=cleanName(c:GetAttribute("DisplayName"), c.Name)
-            local cat=containerCategory(cname)
-
-            if cat=="military" and not CFG.ShowMilitary then continue end
-            if cat=="medical"  and not CFG.ShowMedical  then continue end
-            if cat=="hidden"   and not CFG.ShowHidden   then continue end
-            if cat=="other"    and not CFG.ShowOther    then continue end
-
-            local col=CAT_COLOR[cat]
-            newCache[c]={pos=pos, col=col, ltype="container", cat=cat, dist=d, distStr=d.."m"}
+    if CFG.ShowContainers then
+        -- Сканируем все известные корневые папки
+        for _,rootName in ipairs(CONTAINER_SCAN_ROOTS) do
+            local folder = Workspace:FindFirstChild(rootName)
+            scanContainerFolder(folder, newCache, maxD)
+        end
+        -- Также прямая папка Containers (главная)
+        local mainRoot = Workspace:FindFirstChild("Containers")
+        if mainRoot then
+            scanContainerFolder(mainRoot, newCache, maxD)
         end
     end
 
@@ -742,13 +819,13 @@ local function updateLootCache()
                     killLootDraw(dr)
                     continue
                 end
-                newCache[dr]={pos=pos,col=CFG.ColCorpse,ltype="corpse",dist=dm,distStr=dm.."m",
+                newCache[dr]={pos=pos,col=CFG.ColCorpse,ltype="corpse",dist=dm,distStr=dm.."st",
                               label=name.." "..cnt.."шт"}
             else
                 if not CFG.ShowDrops then continue end
                 local v=price(name)
                 if CFG.MinValue>0 and v<CFG.MinValue then continue end
-                newCache[dr]={pos=pos,col=CFG.ColDrop,ltype="drop",dist=dm,distStr=dm.."m",
+                newCache[dr]={pos=pos,col=CFG.ColDrop,ltype="drop",dist=dm,distStr=dm.."st",
                               label=name}
             end
         end
@@ -761,7 +838,7 @@ local function updateLootCache()
         for _,e in ipairs(ex:GetChildren()) do
             local pos=getPos(e); if not pos then continue end
             local dm=distM(pos); if dm>maxD then continue end
-            newCache[e]={pos=pos,col=CFG.ColExit,ltype="exit",dist=dm,distStr=dm.."m",label="EXIT"}
+            newCache[e]={pos=pos,col=CFG.ColExit,ltype="exit",dist=dm,distStr=dm.."st",label="EXIT"}
         end
     end
 
@@ -773,7 +850,7 @@ local function updateLootCache()
             local pos=getPos(q); if not pos then continue end
             local dm=distM(pos); if dm>maxD then continue end
             local qname=cleanName(q:GetAttribute("DisplayName"),q.Name)
-            newCache[q]={pos=pos,col=CFG.ColQuest,ltype="quest",dist=dm,distStr=dm.."m",label=qname}
+            newCache[q]={pos=pos,col=CFG.ColQuest,ltype="quest",dist=dm,distStr=dm.."st",label=qname}
         end
     end
 
@@ -1041,40 +1118,14 @@ local function hideChar(key)
     if t.skel then for _,l in ipairs(t.skel) do hide(l) end end
 end
 
--- FIX v21: anti-flicker улучшен
---   HIDE_FRAME_THRESH  — кадров без box до полного скрытия (было 4 → 8)
---   FADE_FRAME_START   — с какого кадра начинается fade-out (плавно, не резко)
---   _offFrames сбрасывается в 0 при любом валидном box
-local HIDE_FRAME_THRESH = 8
-local FADE_FRAME_START  = 3   -- начинаем fade с 3-го кадра отсутствия box
-
+-- v23: NO anti-flicker fade. Персонаж спереди камеры и в дистанции → box виден.
+-- Сзади камеры → hideChar. Никаких _offFrames, никакого мигания.
 local function updateCharESP(key, char, hum, dist, isPlayer, sb)
     local box=getScreenBox(char)
 
     if not box then
-        local t=Tracked[key]
-        if t then
-            t._offFrames=(t._offFrames or 0)+1
-            local off=t._offFrames
-            if off>=HIDE_FRAME_THRESH then
-                hideChar(key)
-            elseif off>=FADE_FRAME_START then
-                -- плавный fade-out: прозрачность растёт от 1 до 0 за (THRESH-START) кадров
-                local fadeRatio = 1 - (off - FADE_FRAME_START) / math.max(HIDE_FRAME_THRESH - FADE_FRAME_START, 1)
-                local alpha = math.clamp(fadeRatio, 0, 1)
-                if t.lbl   and t.lbl.obj   then t.lbl.obj.Transparency   = alpha end
-                if t.lbl2  and t.lbl2.obj  then t.lbl2.obj.Transparency  = alpha end
-                if t.lbl3  and t.lbl3.obj  then t.lbl3.obj.Transparency  = alpha end
-                if t.box   and t.box.obj   then t.box.obj.Transparency   = alpha end
-                if t.shadow and t.shadow.obj then t.shadow.obj.Transparency = alpha * 0.5 end
-                if t.corners then
-                    for _,cl in ipairs(t.corners) do
-                        if cl and cl.obj then cl.obj.Transparency = alpha end
-                    end
-                end
-            end
-            -- _offFrames не сбрасываем — он сбросится ниже при валидном box
-        end
+        -- Персонаж сзади камеры или HRP/Head недоступны — скрываем немедленно
+        hideChar(key)
         return
     end
 
@@ -1084,7 +1135,7 @@ local function updateCharESP(key, char, hum, dist, isPlayer, sb)
     if isPlayer and CFG.ShowWeapon then
         local w=getWeapon(key); if w and w~="" then weaponStr=w end
     end
-    local distStr=dist.."m"
+    local distStr=dist.."st"  -- v23: studs
     local cx=box.x+box.w*0.5
     local lblPos=Vector2.new(cx,box.y-16)
     local wpnPos=Vector2.new(cx,box.y-2)
@@ -1096,10 +1147,9 @@ local function updateCharESP(key, char, hum, dist, isPlayer, sb)
             lbl2=mkText(weaponStr,CFG.ColWeaponText,wpnPos),
             lbl3=mkText(distStr,CFG.ColDistText,distPos),
             type=isPlayer and "player" or "npc", char=char,
-            _offFrames=0,
         }
     end
-    local t=Tracked[key]; t.char=char; t._offFrames=0  -- сбрасываем счётчик при валидном box
+    local t=Tracked[key]; t.char=char
 
     if CFG.ShowName     then setT(t.lbl,name,col,lblPos)         else hide(t.lbl)  end
     if weaponStr~=""    then setT(t.lbl2,weaponStr,CFG.ColWeaponText,wpnPos) else hide(t.lbl2) end
@@ -1177,7 +1227,9 @@ local function scanPlayers(sb)
         local hum=char and char:FindFirstChildOfClass("Humanoid")
         if not hrp or not hum or hum.Health<=0 then killEntry(p); continue end
         local d=distM(hrp.Position)
-        if d>CFG.MaxDistPlayer then hideChar(p); continue end
+        -- FIX v22: killEntry вместо hideChar — иначе бокс оставался на экране
+        -- как "призрак" при выходе игрока за пределы дальности
+        if d>CFG.MaxDistPlayer then killEntry(p); continue end
         updateCharESP(p,char,hum,d,true,sb)
     end
     for o,t in pairs(Tracked) do
@@ -1199,7 +1251,8 @@ local function scanNPCs(sb)
     local seen={}
     for m,data in pairs(NPCCache) do
         seen[m]=true
-        if data.dist>CFG.MaxDistNPC then hideChar(m); continue end
+        -- FIX v22: killEntry вместо hideChar — убираем "призрачные" боксы NPC
+        if data.dist>CFG.MaxDistNPC then killEntry(m); continue end
         updateCharESP(m,m,data.hum,data.dist,false,sb)
     end
     for o,t in pairs(Tracked) do
@@ -1273,11 +1326,12 @@ local function drawRadar()
     local center=Vector2.new(cx,cy)
     ensureRadarObjs(center,r); resetBlips()
     local hrp=getHRP(); if not hrp then return end
-    local origin=hrp.Position; local scale=r/(CFG.RadarRange/0.28)
+    -- v23: RadarRange в studs (нет деления на 0.28)
+    local origin=hrp.Position; local scale=r/CFG.RadarRange
 
     local function plot(wpos,col,dotR,fade)
         local delta=wpos-origin
-        if delta.Magnitude*0.28>CFG.RadarRange then return end
+        if delta.Magnitude>CFG.RadarRange then return end
         local dp=center+Vector2.new(delta.X*scale,-delta.Z*scale)
         local off=(dp-center).Magnitude; if off>r then return end
         local edgeFade=fade and (1-math.clamp(off/r,0.6,1))/0.4 or 1
@@ -1581,7 +1635,7 @@ T1:CreateToggle({Name="Скрывать открытые", CurrentValue=CFG.Remo
     Callback=function(v) CFG.RemoveWhenOpened=v end})
 T1:CreateSlider({Name="Размер кружка",  Range={3,14}, Increment=1, CurrentValue=CFG.LootDotRadius,
     Flag="LootDotRadius", Callback=function(v) CFG.LootDotRadius=v end})
-T1:CreateSlider({Name="Дальность лута", Range={50,600}, Increment=25, Suffix="m",
+T1:CreateSlider({Name="Дальность лута", Range={50,600}, Increment=25, Suffix="st",
     CurrentValue=CFG.LootMaxDist, Flag="LootMaxDist", Callback=function(v) CFG.LootMaxDist=v end})
 T1:CreateSlider({Name="Макс. меток",    Range={10,120}, Increment=5,
     CurrentValue=CFG.MaxLootVisible, Flag="MaxLootVisible", Callback=function(v) CFG.MaxLootVisible=v end})
@@ -1614,9 +1668,9 @@ T1:CreateToggle({Name="Look Line",       CurrentValue=CFG.ShowLookLine, Flag="Sh
     Callback=function(v) CFG.ShowLookLine=v
     if not v then for char,l in pairs(LookLines) do kill(l); LookLines[char]=nil end end
 end})
-T1:CreateSlider({Name="Дистанция (игроки)", Range={100,800}, Increment=25, Suffix="m",
+T1:CreateSlider({Name="Дистанция (игроки)", Range={100,800}, Increment=25, Suffix="st",
     CurrentValue=CFG.MaxDistPlayer, Flag="MaxDistPlayer", Callback=function(v) CFG.MaxDistPlayer=v end})
-T1:CreateSlider({Name="Дистанция (NPC)",    Range={100,800}, Increment=25, Suffix="m",
+T1:CreateSlider({Name="Дистанция (NPC)",    Range={100,800}, Increment=25, Suffix="st",
     CurrentValue=CFG.MaxDistNPC,    Flag="MaxDistNPC",    Callback=function(v) CFG.MaxDistNPC=v    end})
 
 T1:CreateSection("Стиль бокса")
@@ -1650,7 +1704,7 @@ local T2=Win:CreateTab("Radar","radar")
 T2:CreateToggle({Name="Радар", CurrentValue=CFG.RadarOn, Flag="RadarOn", Callback=function(v) CFG.RadarOn=v end})
 T2:CreateSlider({Name="Размер",    Range={100,280}, Increment=10, CurrentValue=CFG.RadarSize,
     Flag="RadarSize",  Callback=function(v) CFG.RadarSize=v  end})
-T2:CreateSlider({Name="Дальность", Range={100,700}, Increment=25, Suffix="m",
+T2:CreateSlider({Name="Дальность", Range={100,700}, Increment=25, Suffix="st",
     CurrentValue=CFG.RadarRange, Flag="RadarRange", Callback=function(v) CFG.RadarRange=v end})
 T2:CreateDropdown({Name="Позиция", Options={"TopRight","TopLeft","BottomRight"},
     CurrentOption={CFG.RadarPos}, Flag="RadarPos", Callback=function(v) CFG.RadarPos=v[1] end})
@@ -1710,10 +1764,10 @@ T5:CreateLabel("Прочие           → серый кружок")
 T5:CreateLabel("Формат: кружок + дистанция того же цвета")
 
 T5:CreateSection("Инфо")
-T5:CreateLabel("OLLIE HUB v21  |  Project Delta")
+T5:CreateLabel("OLLIE HUB v23  |  Project Delta")
 T5:CreateLabel("Toggle UI: K     Aimbot: ПКМ")
-T5:CreateLabel("Fix: дистанция ESP игроки 600m / NPC 500m")
-T5:CreateLabel("Fix: мигание — fade 3..8 кадров, сброс мгновенный")
-T5:CreateLabel("Fix: трупы — ChildRemoved → purge немедленно")
+T5:CreateLabel("ESP: без мигания | дистанция в STUDS (st)")
+T5:CreateLabel("Игроки 600st / NPC 500st / лут 300st по умолчанию")
+T5:CreateLabel("Лут: все типы ящиков | исчезают при открытии")
 
 StartHub()
