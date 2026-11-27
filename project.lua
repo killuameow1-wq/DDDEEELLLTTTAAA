@@ -550,13 +550,13 @@ end
 
 -- ── hookPrompt: ProximityPrompt / ClickDetector хук ──────
 local function hookPrompt(c)
-    -- guard: только если таблица существует И непустая (были реальные Connect-ы)
     if PromptConns[c] and #PromptConns[c] > 0 then return true end
 
     local connected = false
 
     local prompt = c:FindFirstChildWhichIsA("ProximityPrompt", true)
     if prompt then
+        -- PromptTriggered: игрок завершил взаимодействие
         pcall(function()
             if not PromptConns[c] then PromptConns[c] = {} end
             local conn = prompt.PromptTriggered:Connect(function(_player)
@@ -565,6 +565,14 @@ local function hookPrompt(c)
             end)
             table.insert(PromptConns[c], conn)
             connected = true
+        end)
+        -- PromptButtonHoldBegan: момент начала удержания = намерение открыть
+        pcall(function()
+            local conn = prompt.PromptButtonHoldBegan:Connect(function(_player)
+                PlayerOpened[c] = true
+                purgeContainer(c, true)
+            end)
+            table.insert(PromptConns[c], conn)
         end)
     end
 
@@ -613,21 +621,20 @@ local function hookContainerAttrs(c)
         table.insert(AttrConns, conn)
     end)
 
-    -- Inventory.ChildRemoved: временной фильтр вместо PlayerOpened —
-    -- первые 2 сек после хука игнорируем (серверная инициализация),
-    -- после — опустевший инвентарь = открыт
+    -- Inventory.ChildAdded: сервер загружает лут в инвентарь при открытии —
+    -- первый ChildAdded после окна инициализации = контейнер открыт игроком.
+    -- ChildRemoved: игрок взял предмет = тоже открыт.
+    -- Оба срабатывают при любом взаимодействии, в том числе "просто посмотрел".
     local inv = c:FindFirstChild("Inventory")
     if inv then
-        local conn2 = inv.ChildRemoved:Connect(function()
-            task.delay(0.1, function()
-                if not (inv and inv.Parent) then return end
-                if tick() - hookedAt < 2 then return end  -- окно инициализации
-                if #inv:GetChildren() == 0 then
-                    purgeContainer(c, true)
-                end
-            end)
-        end)
-        table.insert(AttrConns, conn2)
+        local function onInvChanged()
+            if tick() - hookedAt < 2 then return end
+            purgeContainer(c, true)
+        end
+        local connAdd = inv.ChildAdded:Connect(onInvChanged)
+        local connRem = inv.ChildRemoved:Connect(onInvChanged)
+        table.insert(AttrConns, connAdd)
+        table.insert(AttrConns, connRem)
     end
 end
 
