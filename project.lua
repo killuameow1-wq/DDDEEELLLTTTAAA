@@ -37,7 +37,7 @@ local FONT = Drawing.Fonts
 local CIRCLE_OK = pcall(function()
     local c = D.new("Circle"); c.Filled = true; c:Destroy()
 end)
-
+    local CAM_Z_SIGN = -1
 -- ══════════════════════════════════════════════════════════
 -- Категории контейнеров v18
 -- ══════════════════════════════════════════════════════════
@@ -230,7 +230,7 @@ local function w2s(world)
     if not Cam then return Vector2.new(), false end
     local sp, on = Cam:WorldToViewportPoint(world)
     -- Z < 0 = перед камерой в Roblox
-    return Vector2.new(sp.X, sp.Y), on and sp.Z < 0
+return Vector2.new(sp.X, sp.Y), on and (sp.Z * CAM_Z_SIGN) < 0
 end
 
 local function inFront(world)
@@ -305,7 +305,7 @@ local function getScreenBox(char)
     local spBot = Cam:WorldToViewportPoint(hrpBot)
     -- В Roblox WorldToViewportPoint: Z < 0 = перед камерой, Z > 0 = за спиной.
     -- Показываем box только когда персонаж ПЕРЕД камерой.
-    if spTop.Z >= 0 or spBot.Z >= 0 then return nil end
+    if spTop.Z * CAM_Z_SIGN >= 0 or spBot.Z * CAM_Z_SIGN >= 0 then return nil end
 
     local topSp = Vector2.new(spTop.X, spTop.Y)
     local botSp = Vector2.new(spBot.X, spBot.Y)
