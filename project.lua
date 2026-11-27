@@ -37,7 +37,7 @@ local FONT = Drawing.Fonts
 local CIRCLE_OK = pcall(function()
     local c = D.new("Circle"); c.Filled = true; c:Destroy()
 end)
-    local CAM_Z_SIGN = 1
+    local CAM_Z_SIGN = -1
 -- ══════════════════════════════════════════════════════════
 -- Категории контейнеров v18
 -- ══════════════════════════════════════════════════════════
@@ -235,7 +235,7 @@ end
 
 local function inFront(world)
     if not Cam then return false end
-    return Cam:WorldToViewportPoint(world).Z < 0
+    return Cam:WorldToViewportPoint(world).Z > 0
 end
 
 -- ── Helpers ───────────────────────────────────────────────
