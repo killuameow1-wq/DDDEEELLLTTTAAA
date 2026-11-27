@@ -307,9 +307,9 @@ local function getScreenBox(char)
     -- Показываем box только когда персонаж ПЕРЕД камерой.
     if spTop.Z * CAM_Z_SIGN >= 0 or spBot.Z * CAM_Z_SIGN >= 0 then return nil end
 
-    local topSp = Vector2.new(spTop.X, spTop.Y)
-    local botSp = Vector2.new(spBot.X, spBot.Y)
-    local h = botSp.Y - topSp.Y
+    local topSp = Vector2.new(spTop.X, math.min(spTop.Y, spBot.Y))
+    local botSp = Vector2.new(spBot.X, math.max(spTop.Y, spBot.Y))
+    local h = math.abs(botSp.Y - topSp.Y)
     if h < 4 then return nil end  -- минимум 4px — иначе точно за горизонтом
     local w  = h * 0.48
     local cx = (topSp.X + botSp.X) * 0.5
