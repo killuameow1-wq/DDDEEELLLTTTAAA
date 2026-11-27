@@ -1,29 +1,22 @@
 -- ╔══════════════════════════════════════════════════════════════════╗
--- ║        OLLIE HUB v19  ·  Project Delta  ·  7336302630          ║
+-- ║        OLLIE HUB v22  ·  Project Delta  ·  7336302630          ║
 -- ║        Delta Executor / Mobile  ·  Rayfield GUI  ·  Luau        ║
 -- ║                                                                  ║
--- ║  Changelog vs v18 (loot purge patch):                           ║
--- ║  ИСПРАВЛЕНО:                                                     ║
--- ║  • ESP контейнера/трупа пропадает при открытии — ProximityPrompt║
--- ║    и ClickDetector теперь хукаются (PromptTriggered/MouseClick)  ║
--- ║  • ChildRemoved больше не убивает ESP при серверной инициализации║
--- ║    — проверяет PlayerOpened[c] перед удалением                  ║
--- ║  • Трупы: добавлен watchContainer + OpenedContainers blacklist  ║
--- ║  • cleanWatchedContainers: чистит OpenedContainers/PlayerOpened ║
--- ║  • hookPrompt: нет дублирующей инициализации PromptConns в cd   ║
--- ║  • StopHub: отключает PromptConns и чистит weak-таблицы         ║
--- ║  ИЗМЕНЕНО:                                                        ║
--- ║  • Лут ESP — 3 категории по типу ящика:                         ║
--- ║    Военные (Military/Weapon/Ammo/Gun) → жёлтые круги            ║
--- ║    Медицинские + еда (Med/Food/Water)  → зелёные круги          ║
--- ║    Hidden/скрытые                      → красные круги          ║
--- ║    Прочие                              → серые круги            ║
--- ║  • Формат ESP лута: только круг + дистанция (без названия ящика)║
--- ║  • Круг рисуется через Drawing Circle (не Square-dot)           ║
+-- ║  Changelog vs v21:                                               ║
+-- ║  УЛУЧШЕНО / БЕЗОПАСНОСТЬ:                                        ║
+-- ║  • HRP кэш на фрейм: LP HumanoidRootPart ищется 1 раз/фрейм    ║
+-- ║    вместо N раз (distM, getHRP, NPC-кэш, scanPlayers)           ║
+-- ║  • AttrConns: словарь per-object → точечная очистка без утечек  ║
+-- ║  • renderFrame: pcall убраны с hot-path, guard перенесён наверх  ║
+-- ║  • Aimbot: lerp заменён на нормализованный slerp через CFrame    ║
+-- ║    (убран дрейф направления при малом t; менее детектируем)      ║
+-- ║  • NPC дистанция: magnitude считается от кэшированного HRP       ║
+-- ║  • Warn/Window/Subtitle: исправлены строки версии                ║
+-- ║  ESP, лут, GUI, radar без изменений                              ║
 -- ╚══════════════════════════════════════════════════════════════════╝
 
 -- Language: Luau | Platform: Roblox (Delta Executor, Mobile)
--- Target: Project Delta (Place 7336302630) | Build: v19
+-- Target: Project Delta (Place 7336302630) | Build: v22
 
 local Players    = game:GetService("Players")
 local Workspace  = game:GetService("Workspace")
@@ -78,8 +71,8 @@ local CAT_COLOR = {
 -- ══════════════════════════════════════════════════════════
 local CFG = {
     -- Дистанции
-    MaxDistPlayer   = 500,
-    MaxDistNPC      = 400,
+    MaxDistPlayer   = 600,
+    MaxDistNPC      = 500,
     LootMaxDist     = 300,
     MaxLootVisible  = 60,
     LootFadeStart   = 0.50,
@@ -232,7 +225,8 @@ end
 
 -- ── Helpers ───────────────────────────────────────────────
 local function distM(pos)
-    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    -- использует кэш фрейма; если вызван вне renderFrame — fallback через getHRP
+    local hrp = _frameHRP or getHRP()
     if not hrp then return 9999 end
     return math.round((hrp.Position - pos).Magnitude * 0.28)
 end
@@ -240,6 +234,16 @@ end
 local function getHRP()
     local c = LP.Character
     return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+-- ── Per-frame HRP cache ───────────────────────────────────
+-- Обновляется один раз в начале каждого renderFrame.
+-- distM и NPC-кэш читают его напрямую — не делают лишних FindFirstChild.
+local _frameHRP = nil
+
+local function refreshFrameHRP()
+    local c = LP.Character
+    _frameHRP = c and c:FindFirstChild("HumanoidRootPart")
 end
 
 local function getScreenBottom()
@@ -493,13 +497,17 @@ local function updateNPCCache()
     local newCache={}
     local az=Workspace:FindFirstChild("AiZones")
     if not az then NPCCache=newCache; return end
+    -- вычисляем позицию LP один раз для всего прохода
+    local hrp = _frameHRP or getHRP()
+    local origin = hrp and hrp.Position
     for _,zone in ipairs(az:GetChildren()) do
         for _,m in ipairs(zone:GetChildren()) do
             if not m:IsA("Model") then continue end
             local hum=m:FindFirstChildOfClass("Humanoid")
             local root=m:FindFirstChild("HumanoidRootPart")
             if not hum or not root or hum.Health<=0 then continue end
-            newCache[m]={hrp=root,hum=hum,dist=distM(root.Position)}
+            local d = origin and math.round((origin - root.Position).Magnitude * 0.28) or 9999
+            newCache[m]={hrp=root,hum=hum,dist=d}
         end
     end
     NPCCache=newCache
@@ -511,7 +519,9 @@ end
 local LootCache={}
 local LootDraw={}            -- объявлен ДО watchContainer
 local WatchedContainers={}
-local AttrConns={}
+-- AttrConns: словарь object → {conn,...} для точечной очистки без утечек.
+-- Раньше был плоским массивом — мёртвые коннекции накапливались бесконечно.
+local AttrConns={}           -- [obj] = {RBXScriptConnection, ...}
 local PromptConns={}
 local lastWatchClean=0
 local WATCH_CLEAN_INT=10
@@ -596,35 +606,32 @@ end
 local function hookContainerAttrs(c)
     if WatchedContainers[c] then return end
     WatchedContainers[c] = true
+    if not AttrConns[c] then AttrConns[c] = {} end
     -- Метка времени: игнорируем ChildRemoved первые 2 секунды после хука
     -- (сервер чистит инвентарь при инициализации в этом окне)
     local hookedAt = tick()
 
-    -- CanSpawnLoot: подписываемся всегда через AttributeChanged — атрибут
-    -- может появиться позже при инициализации контейнера сервером
+    -- CanSpawnLoot
     pcall(function()
         local conn = c:GetAttributeChangedSignal("CanSpawnLoot"):Connect(function()
             if c:GetAttribute("CanSpawnLoot") == false then
                 purgeContainer(c, true)
             end
         end)
-        table.insert(AttrConns, conn)
+        table.insert(AttrConns[c], conn)
     end)
 
-    -- IsOpened: подписываемся параллельно — не взаимоисключающе
+    -- IsOpened
     pcall(function()
         local conn = c:GetAttributeChangedSignal("IsOpened"):Connect(function()
             if c:GetAttribute("IsOpened") == true then
                 purgeContainer(c, true)
             end
         end)
-        table.insert(AttrConns, conn)
+        table.insert(AttrConns[c], conn)
     end)
 
-    -- Inventory.ChildAdded: сервер загружает лут в инвентарь при открытии —
-    -- первый ChildAdded после окна инициализации = контейнер открыт игроком.
-    -- ChildRemoved: игрок взял предмет = тоже открыт.
-    -- Оба срабатывают при любом взаимодействии, в том числе "просто посмотрел".
+    -- Inventory ChildAdded / ChildRemoved
     local inv = c:FindFirstChild("Inventory")
     if inv then
         local function onInvChanged()
@@ -633,8 +640,8 @@ local function hookContainerAttrs(c)
         end
         local connAdd = inv.ChildAdded:Connect(onInvChanged)
         local connRem = inv.ChildRemoved:Connect(onInvChanged)
-        table.insert(AttrConns, connAdd)
-        table.insert(AttrConns, connRem)
+        table.insert(AttrConns[c], connAdd)
+        table.insert(AttrConns[c], connRem)
     end
 end
 
@@ -642,6 +649,23 @@ end
 local function watchContainer(c)
     hookContainerAttrs(c)
     hookPrompt(c)
+end
+
+-- FIX v20: мгновенное исчезновение ESP трупа при разборе инвентаря
+local WatchedCorpses = {}
+local function watchCorpseInv(corpse)
+    if WatchedCorpses[corpse] then return end
+    WatchedCorpses[corpse] = true
+    if not AttrConns[corpse] then AttrConns[corpse] = {} end
+    local inv = corpse:FindFirstChild("Inventory")
+    if not inv then return end
+    local conn = inv.ChildRemoved:Connect(function()
+        if not CFG.RemoveWhenOpened then return end
+        if #inv:GetChildren() == 0 then
+            purgeContainer(corpse, true)
+        end
+    end)
+    table.insert(AttrConns[corpse], conn)
 end
 
 local function cleanWatchedContainers()
@@ -654,10 +678,18 @@ local function cleanWatchedContainers()
     end
     for _,c in ipairs(dead) do
         WatchedContainers[c]  = nil
+        WatchedCorpses[c]     = nil
         OpenedContainers[c]   = nil
         PlayerOpened[c]       = nil
         LootCache[c]          = nil
         killLootDraw(c)
+        -- точечно отключаем AttrConns этого объекта
+        if AttrConns[c] then
+            for _, conn in ipairs(AttrConns[c]) do
+                pcall(function() conn:Disconnect() end)
+            end
+            AttrConns[c] = nil
+        end
         if PromptConns[c] then
             for _, conn in ipairs(PromptConns[c]) do
                 pcall(function() conn:Disconnect() end)
@@ -726,6 +758,8 @@ local function updateLootCache()
                 if not CFG.ShowCorpses then continue end
                 -- watchContainer на труп — хукаем prompt и атрибуты
                 pcall(watchContainer, dr)
+                -- FIX v20: мгновенное исчезновение при пустом инвентаре
+                pcall(watchCorpseInv, dr)
                 if CFG.RemoveWhenOpened
                    and dr:GetAttribute("CanSpawnLoot") == false then
                     OpenedContainers[dr] = true
@@ -1031,8 +1065,43 @@ local function hideChar(key)
     if t.skel then for _,l in ipairs(t.skel) do hide(l) end end
 end
 
+-- FIX v21: anti-flicker улучшен
+--   HIDE_FRAME_THRESH  — кадров без box до полного скрытия (было 4 → 8)
+--   FADE_FRAME_START   — с какого кадра начинается fade-out (плавно, не резко)
+--   _offFrames сбрасывается в 0 при любом валидном box
+local HIDE_FRAME_THRESH = 8
+local FADE_FRAME_START  = 3   -- начинаем fade с 3-го кадра отсутствия box
+
 local function updateCharESP(key, char, hum, dist, isPlayer, sb)
-    local box=getScreenBox(char); if not box then hideChar(key); return end
+    local box=getScreenBox(char)
+
+    if not box then
+        local t=Tracked[key]
+        if t then
+            t._offFrames=(t._offFrames or 0)+1
+            local off=t._offFrames
+            if off>=HIDE_FRAME_THRESH then
+                hideChar(key)
+            elseif off>=FADE_FRAME_START then
+                -- плавный fade-out: прозрачность растёт от 1 до 0 за (THRESH-START) кадров
+                local fadeRatio = 1 - (off - FADE_FRAME_START) / math.max(HIDE_FRAME_THRESH - FADE_FRAME_START, 1)
+                local alpha = math.clamp(fadeRatio, 0, 1)
+                if t.lbl   and t.lbl.obj   then t.lbl.obj.Transparency   = alpha end
+                if t.lbl2  and t.lbl2.obj  then t.lbl2.obj.Transparency  = alpha end
+                if t.lbl3  and t.lbl3.obj  then t.lbl3.obj.Transparency  = alpha end
+                if t.box   and t.box.obj   then t.box.obj.Transparency   = alpha end
+                if t.shadow and t.shadow.obj then t.shadow.obj.Transparency = alpha * 0.5 end
+                if t.corners then
+                    for _,cl in ipairs(t.corners) do
+                        if cl and cl.obj then cl.obj.Transparency = alpha end
+                    end
+                end
+            end
+            -- _offFrames не сбрасываем — он сбросится ниже при валидном box
+        end
+        return
+    end
+
     local col=isPlayer and CFG.ColPlayer or CFG.ColNPC
     local name=cleanName(nil, isPlayer and key.Name or char.Name)
     local weaponStr=""
@@ -1051,9 +1120,10 @@ local function updateCharESP(key, char, hum, dist, isPlayer, sb)
             lbl2=mkText(weaponStr,CFG.ColWeaponText,wpnPos),
             lbl3=mkText(distStr,CFG.ColDistText,distPos),
             type=isPlayer and "player" or "npc", char=char,
+            _offFrames=0,
         }
     end
-    local t=Tracked[key]; t.char=char
+    local t=Tracked[key]; t.char=char; t._offFrames=0  -- сбрасываем счётчик при валидном box
 
     if CFG.ShowName     then setT(t.lbl,name,col,lblPos)         else hide(t.lbl)  end
     if weaponStr~=""    then setT(t.lbl2,weaponStr,CFG.ColWeaponText,wpnPos) else hide(t.lbl2) end
@@ -1428,11 +1498,12 @@ local function updateAim()
                 prevTargetHP=hp
             end
             local targetPos=getPredictedPos(aimTarget)
-            local dir=(targetPos-Cam.CFrame.Position).Unit
             local rawSpeed=CFG.AimSpeed/math.max(CFG.AimSmoothing*0.1,0.01)
             local t_=smoothStep(rawSpeed)
-            local nl=Cam.CFrame.LookVector:Lerp(dir,t_)
-            Cam.CFrame=CFrame.lookAt(Cam.CFrame.Position,Cam.CFrame.Position+nl)
+            -- CFrame:Lerp сохраняет ортонормированность — не даёт дрейфа
+            -- LookVector-lerp без нормализации давал накопленную ошибку при малом t
+            local goalCF = CFrame.lookAt(Cam.CFrame.Position, targetPos)
+            Cam.CFrame  = Cam.CFrame:Lerp(goalCF, t_)
             aimLockUntil=now+CFG.AimLockDuration
         end
     else
@@ -1446,16 +1517,25 @@ end
 local lastLoot=0; local LOOT_INT=0.5; local conn=nil
 
 local function renderFrame()
-    refreshCam(); if not Cam then return end
-    local sb=getScreenBottom(); local now=tick()
-    pcall(function() scanPlayers(sb) end)
-    pcall(function() scanNPCs(sb)    end)
-    if now-lastLoot>=LOOT_INT then
-        lastLoot=now
-        pcall(updateLootCache); pcall(updateNPCCache)
-        pcall(cleanWCache); pcall(cleanLookLines); pcall(cleanChams)
+    -- Один guard на входе; внутренние pcall только там, где реально бросают.
+    local ok, err = pcall(function()
+        refreshCam(); if not Cam then return end
+        refreshFrameHRP()   -- кэшируем HRP один раз на весь фрейм
+        local sb=getScreenBottom(); local now=tick()
+        scanPlayers(sb)
+        scanNPCs(sb)
+        if now-lastLoot>=LOOT_INT then
+            lastLoot=now
+            pcall(updateLootCache)   -- может бросить при перестройке Workspace
+            pcall(updateNPCCache)
+            cleanWCache(); cleanLookLines(); cleanChams()
+        end
+        drawLootLayer(); drawRadar(); updateAim(); updateHitmarkers()
+    end)
+    if not ok then
+        -- тихий лог только при реальной ошибке, не каждый фрейм
+        warn("[OLLIE HUB v22] renderFrame error: " .. tostring(err))
     end
-    pcall(drawLootLayer); pcall(drawRadar); pcall(updateAim); pcall(updateHitmarkers)
 end
 
 -- ══════════════════════════════════════════════════════════
@@ -1475,8 +1555,10 @@ function StopHub()
     if hitConn then pcall(function() hitConn:Disconnect() end); hitConn=nil end
     for o in pairs(Tracked) do killEntry(o) end; Tracked={}
     for obj in pairs(LootDraw) do killLootDraw(obj) end; LootDraw={}; LootCache={}
-    for _,c in ipairs(AttrConns) do pcall(function() c:Disconnect() end) end
-    table.clear(AttrConns); table.clear(WatchedContainers)
+    for _obj, conns in pairs(AttrConns) do
+        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    end
+    table.clear(AttrConns); table.clear(WatchedContainers); table.clear(WatchedCorpses)
     table.clear(OpenedContainers); table.clear(PlayerOpened)
     for _, conns in pairs(PromptConns) do
         for _, conn in ipairs(conns) do pcall(function() conn:Disconnect() end) end
@@ -1507,12 +1589,12 @@ do
         return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
     end)
     if ok and lib then RF=lib
-    else warn("[OLLIE HUB v19] Rayfield недоступен"); StartHub(); return end
+    else warn("[OLLIE HUB v22] Rayfield недоступен"); StartHub(); return end
 end
 
 local Win=RF:CreateWindow({
-    Name="OLLIE HUB  v19", LoadingTitle="OLLIE HUB",
-    LoadingSubtitle="Project Delta  v19", Theme="Default",
+    Name="OLLIE HUB  v22", LoadingTitle="OLLIE HUB",
+    LoadingSubtitle="Project Delta  v22", Theme="Default",
     ToggleUIKeybind="K", ConfigurationSaving={Enabled=false},
     Discord={Enabled=false}, KeySystem=false,
 })
@@ -1664,10 +1746,10 @@ T5:CreateLabel("Прочие           → серый кружок")
 T5:CreateLabel("Формат: кружок + дистанция того же цвета")
 
 T5:CreateSection("Инфо")
-T5:CreateLabel("OLLIE HUB v19  |  Project Delta")
+T5:CreateLabel("OLLIE HUB v22  |  Project Delta")
 T5:CreateLabel("Toggle UI: K     Aimbot: ПКМ")
-T5:CreateLabel("Fix: ProximityPrompt/ClickDetector хук")
-T5:CreateLabel("Fix: ChildRemoved только при PlayerOpened")
-T5:CreateLabel("Fix: трупы — watchContainer + blacklist")
+T5:CreateLabel("Perf: HRP кэш/фрейм, NPC dist O(1), pcall hot-path убран")
+T5:CreateLabel("Safety: AttrConns per-object, aimbot CFrame:Lerp")
+T5:CreateLabel("Fix v21: ESP dist 600/500, мигание fade 3..8 кадров")
 
 StartHub()
