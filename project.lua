@@ -1,18 +1,16 @@
 -- ╔══════════════════════════════════════════════════════════════════╗
--- ║        OLLIE HUB v18.5  ·  Project Delta  ·  7336302630         ║
+-- ║        OLLIE HUB v18.6  ·  Project Delta  ·  7336302630         ║
 -- ║        Delta Executor / Mobile  ·  Rayfield GUI  ·  Luau        ║
 -- ║                                                                  ║
--- ║  v18.5 FIX:                                                      ║
--- ║  • Полностью убран пурж по атрибутам CanSpawnLoot/IsOpened —     ║
--- ║    они НЕ означают «открыт игроком». Именно они гасили всё.      ║
--- ║  • Пурж ТОЛЬКО через ProximityPrompt.PromptTriggered /           ║
--- ║    ClickDetector.MouseClick (реальное нажатие игрока)            ║
--- ║  • Резервный пурж: PlayerOpened + пустой Inventory               ║
--- ║  • Атрибутные хуки теперь ТОЛЬКО снимают бан при респавне         ║
+-- ║  v18.6 FIX:                                                      ║
+-- ║  • Логика ESP игроков/NPC/сканов — 1:1 как в v18 (проверено).    ║
+-- ║  • Фильтр лута — как в v18 (transient skip по атрибутам).        ║
+-- ║  • Пурж бан навсегда — ТОЛЬКО по PromptTriggered/ClickDetector.  ║
+-- ║  • Атрибуты НЕ банят — только снимают бан при респавне.          ║
 -- ╚══════════════════════════════════════════════════════════════════╝
 
 -- Language: Luau | Platform: Roblox (Delta Executor, Mobile)
--- Target: Project Delta (Place 7336302630) | Build: v18.5
+-- Target: Project Delta (Place 7336302630) | Build: v18.6
 
 local Players    = game:GetService("Players")
 local Workspace  = game:GetService("Workspace")
@@ -23,7 +21,7 @@ local RS         = game:GetService("ReplicatedStorage")
 local LP         = Players.LocalPlayer
 
 local D = Drawing
-if not D then warn("[OLLIE HUB v18.5] Drawing API недоступен"); return end
+if not D then warn("[OLLIE HUB v18.6] Drawing API недоступен"); return end
 
 local FONT = Drawing.Fonts
     and (Drawing.Fonts.Plex or Drawing.Fonts.Monospace or Drawing.Fonts.UI)
@@ -217,9 +215,6 @@ local function getPos(o)
         return b and b.Position
     elseif o:IsA("BasePart") then
         return o.Position
-    elseif o:IsA("Folder") or o:IsA("Model") then
-        local b = o:FindFirstChildWhichIsA("BasePart", true)
-        return b and b.Position
     end
 end
 
@@ -457,17 +452,15 @@ local function updateNPCCache()
 end
 
 -- ══════════════════════════════════════════════════════════
--- v18.5 — LOOT CACHE + PURGE (ONLY real player open)
+-- v18.6 — LOOT (v18 filter + PlayerOpened prompt-only purge)
 -- ══════════════════════════════════════════════════════════
 local LootCache={}
 local LootDraw={}
-local WatchedContainers={}
-local AttrConns={}
 local PromptConns={}
 local lastWatchClean=0
 local WATCH_CLEAN_INT=10
 
-local OpenedContainers = setmetatable({}, {__mode="k"})
+-- Открытые игроком — бан навсегда (weak keys)
 local PlayerOpened = setmetatable({}, {__mode="k"})
 
 local function killLootDraw(obj)
@@ -481,8 +474,7 @@ end
 
 local function purgeContainer(obj)
     if not obj then return end
-    OpenedContainers[obj] = true
-    PlayerOpened[obj] = nil
+    PlayerOpened[obj] = true
     LootCache[obj] = nil
     killLootDraw(obj)
 end
@@ -495,104 +487,47 @@ local function killLootDrawDead()
     for _,obj in ipairs(dead) do killLootDraw(obj) end
 end
 
--- v18.5: атрибуты НЕ пуржат. Только снимают бан при респавне.
-local function hookContainerAttrs(c)
-    if WatchedContainers[c] then return end
-    WatchedContainers[c] = true
-
-    if c:GetAttribute("CanSpawnLoot") ~= nil then
-        pcall(function()
-            local conn = c:GetAttributeChangedSignal("CanSpawnLoot"):Connect(function()
-                if c:GetAttribute("CanSpawnLoot") == true and OpenedContainers[c] then
-                    OpenedContainers[c] = nil
-                    PlayerOpened[c] = nil
-                end
-            end)
-            table.insert(AttrConns, conn)
-        end)
-    end
-
-    if c:GetAttribute("IsOpened") ~= nil then
-        pcall(function()
-            local conn = c:GetAttributeChangedSignal("IsOpened"):Connect(function()
-                if c:GetAttribute("IsOpened") == false and OpenedContainers[c] then
-                    OpenedContainers[c] = nil
-                    PlayerOpened[c] = nil
-                end
-            end)
-            table.insert(AttrConns, conn)
-        end)
-    end
-
-    -- Резерв: инвентарь опустел после того, как ИГРОК открыл этот контейнер
-    local inv = c:FindFirstChild("Inventory")
-    if inv then
-        local conn2 = inv.ChildRemoved:Connect(function()
-            task.delay(0.05, function()
-                if inv and inv.Parent
-                   and PlayerOpened[c]
-                   and #inv:GetChildren() == 0 then
-                    purgeContainer(c)
-                end
-            end)
-        end)
-        table.insert(AttrConns, conn2)
-    end
-end
-
--- v18.5: единственный настоящий сигнал пуржа — реальный PromptTriggered
+-- Хук только на реальное нажатие. Никаких атрибутов.
 local function hookPrompt(c)
     if PromptConns[c] then return true end
     local prompt = c:FindFirstChildWhichIsA("ProximityPrompt", true)
     if prompt then
         local ok = pcall(function()
-            if not PromptConns[c] then PromptConns[c]={} end
             local conn = prompt.PromptTriggered:Connect(function()
-                PlayerOpened[c] = true
                 purgeContainer(c)
             end)
-            table.insert(PromptConns[c], conn)
+            PromptConns[c] = {conn}
         end)
-        if ok then return true end
+        if ok and PromptConns[c] then return true end
     end
     local cd = c:FindFirstChildWhichIsA("ClickDetector", true)
     if cd then
         local ok = pcall(function()
-            if not PromptConns[c] then PromptConns[c]={} end
             local conn = cd.MouseClick:Connect(function()
-                PlayerOpened[c] = true
                 purgeContainer(c)
             end)
-            table.insert(PromptConns[c], conn)
+            PromptConns[c] = {conn}
         end)
-        if ok then return true end
+        if ok and PromptConns[c] then return true end
     end
     return false
 end
 
-local function watchContainer(c)
-    hookContainerAttrs(c)
-    hookPrompt(c)
-end
-
-local function cleanWatchedContainers()
+local function cleanWatchedPrompts()
     local now=tick()
     if now-lastWatchClean<WATCH_CLEAN_INT then return end
     lastWatchClean=now
     local dead={}
-    for c in pairs(WatchedContainers) do
+    for c in pairs(PromptConns) do
         if not c or not c.Parent then dead[#dead+1]=c end
     end
     for _,c in ipairs(dead) do
-        WatchedContainers[c]=nil
+        for _,conn in ipairs(PromptConns[c]) do
+            pcall(function() conn:Disconnect() end)
+        end
+        PromptConns[c]=nil
         LootCache[c]=nil
         killLootDraw(c)
-        if PromptConns[c] then
-            for _,conn in ipairs(PromptConns[c]) do
-                pcall(function() conn:Disconnect() end)
-            end
-            PromptConns[c]=nil
-        end
     end
 end
 
@@ -604,17 +539,23 @@ local function updateLootCache()
     local root=Workspace:FindFirstChild("Containers")
     if root and CFG.ShowContainers then
         for _,c in ipairs(root:GetChildren()) do
-            if OpenedContainers[c] then continue end
+            if PlayerOpened[c] then continue end
 
-            pcall(watchContainer, c)
+            pcall(hookPrompt, c)
 
-            local pos=getPos(c)
-            if not pos then
-                local bp = c:FindFirstChildWhichIsA("BasePart", true)
-                if bp then pos = bp.Position end
+            -- Транзиентный фильтр — 1:1 как в v18
+            if CFG.RemoveWhenOpened then
+                local csl = c:GetAttribute("CanSpawnLoot")
+                local iop = c:GetAttribute("IsOpened")
+                if csl == false then continue end
+                if iop == true  then continue end
+                if csl == nil then
+                    local inv2 = c:FindFirstChild("Inventory")
+                    if inv2 and #inv2:GetChildren() == 0 then continue end
+                end
             end
-            if not pos then continue end
 
+            local pos=getPos(c); if not pos then continue end
             local d=distM(pos); if d>maxD then continue end
             local cname=cleanName(c:GetAttribute("DisplayName"), c.Name)
             local cat=containerCategory(cname)
@@ -633,13 +574,8 @@ local function updateLootCache()
     local droots=Workspace:FindFirstChild("DroppedItems")
     if droots then
         for _,dr in ipairs(droots:GetChildren()) do
-            if OpenedContainers[dr] then continue end
-            local pos=getPos(dr)
-            if not pos then
-                local bp = dr:FindFirstChildWhichIsA("BasePart", true)
-                if bp then pos = bp.Position end
-            end
-            if not pos then continue end
+            if PlayerOpened[dr] then continue end
+            local pos=getPos(dr); if not pos then continue end
             local dm=distM(pos); if dm>maxD then continue end
             local name=cleanName(dr:GetAttribute("DisplayName"),dr.Name)
             local isCorpse=dr:FindFirstChildOfClass("Humanoid")~=nil
@@ -648,7 +584,9 @@ local function updateLootCache()
 
             if isCorpse then
                 if not CFG.ShowCorpses then continue end
-                pcall(watchContainer, dr)
+                pcall(hookPrompt, dr)
+                -- транзиентный фильтр как в v18
+                if cnt==0 and CFG.RemoveWhenOpened then continue end
                 newCache[dr]={pos=pos,col=CFG.ColCorpse,ltype="corpse",dist=dm,
                               distStr=dm.."m",label=name.." "..cnt.."шт"}
             else
@@ -683,7 +621,7 @@ local function updateLootCache()
     end
 
     LootCache=newCache
-    cleanWatchedContainers()
+    cleanWatchedPrompts()
 end
 
 -- ══════════════════════════════════════════════════════════
@@ -708,7 +646,7 @@ local function drawLootLayer()
 
     _sortN=0
     for obj,data in pairs(LootCache) do
-        if not OpenedContainers[obj] then
+        if not PlayerOpened[obj] then
             _sortN=_sortN+1
             _sortBuf[_sortN]={obj=obj,data=data}
         end
@@ -1379,13 +1317,11 @@ function StopHub()
     if hitConn then pcall(function() hitConn:Disconnect() end); hitConn=nil end
     for o in pairs(Tracked) do killEntry(o) end; Tracked={}
     for obj in pairs(LootDraw) do killLootDraw(obj) end; LootDraw={}; LootCache={}
-    for _,c in ipairs(AttrConns) do pcall(function() c:Disconnect() end) end
-    table.clear(AttrConns); table.clear(WatchedContainers)
-    table.clear(OpenedContainers); table.clear(PlayerOpened)
     for c, conns in pairs(PromptConns) do
         for _,cn in ipairs(conns) do pcall(function() cn:Disconnect() end) end
     end
     PromptConns={}
+    table.clear(PlayerOpened)
     for _,l in pairs(LookLines) do kill(l) end; LookLines={}
     for char in pairs(ChamObjs) do removeChams(char) end; ChamObjs={}
     for _,entry in ipairs(HM_LINES) do for _,l in ipairs(entry.lines) do l.Visible=false end end
@@ -1411,12 +1347,12 @@ do
         return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
     end)
     if ok and lib then RF=lib
-    else warn("[OLLIE HUB v18.5] Rayfield недоступен"); StartHub(); return end
+    else warn("[OLLIE HUB v18.6] Rayfield недоступен"); StartHub(); return end
 end
 
 local Win=RF:CreateWindow({
-    Name="OLLIE HUB  v18.5", LoadingTitle="OLLIE HUB",
-    LoadingSubtitle="Project Delta  v18.5", Theme="Default",
+    Name="OLLIE HUB  v18.6", LoadingTitle="OLLIE HUB",
+    LoadingSubtitle="Project Delta  v18.6", Theme="Default",
     ToggleUIKeybind="K", ConfigurationSaving={Enabled=false},
     Discord={Enabled=false}, KeySystem=false,
 })
