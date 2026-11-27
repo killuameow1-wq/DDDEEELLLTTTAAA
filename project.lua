@@ -1,5 +1,5 @@
 -- ╔══════════════════════════════════════════════════════════════════╗
--- ║        OLLIE HUB v23  ·  Project Delta  ·  7336302630          ║
+-- ║        OLLIE HUB v24  ·  Project Delta  ·  7336302630          ║
 -- ║        Delta Executor / Mobile  ·  Rayfield GUI  ·  Luau        ║
 -- ║                                                                  ║
 -- ║  Changelog vs v22:                                               ║
@@ -16,7 +16,7 @@
 -- ╚══════════════════════════════════════════════════════════════════╝
 
 -- Language: Luau | Platform: Roblox (Delta Executor, Mobile)
--- Target: Project Delta (Place 7336302630) | Build: v23
+-- Target: Project Delta (Place 7336302630) | Build: v24
 
 local Players    = game:GetService("Players")
 local Workspace  = game:GetService("Workspace")
@@ -229,12 +229,13 @@ local function refreshCam() Cam = Workspace.CurrentCamera end
 local function w2s(world)
     if not Cam then return Vector2.new(), false end
     local sp, on = Cam:WorldToViewportPoint(world)
-    return Vector2.new(sp.X, sp.Y), on and sp.Z > 0
+    -- Z < 0 = перед камерой в Roblox
+    return Vector2.new(sp.X, sp.Y), on and sp.Z < 0
 end
 
 local function inFront(world)
     if not Cam then return false end
-    return Cam:WorldToViewportPoint(world).Z > 0
+    return Cam:WorldToViewportPoint(world).Z < 0
 end
 
 -- ── Helpers ───────────────────────────────────────────────
@@ -302,8 +303,9 @@ local function getScreenBox(char)
 
     local spTop = Cam:WorldToViewportPoint(headTop)
     local spBot = Cam:WorldToViewportPoint(hrpBot)
-    -- Оба должны быть спереди камеры (Z > 0)
-    if spTop.Z <= 0 or spBot.Z <= 0 then return nil end
+    -- В Roblox WorldToViewportPoint: Z < 0 = перед камерой, Z > 0 = за спиной.
+    -- Показываем box только когда персонаж ПЕРЕД камерой.
+    if spTop.Z >= 0 or spBot.Z >= 0 then return nil end
 
     local topSp = Vector2.new(spTop.X, spTop.Y)
     local botSp = Vector2.new(spBot.X, spBot.Y)
@@ -1764,7 +1766,7 @@ T5:CreateLabel("Прочие           → серый кружок")
 T5:CreateLabel("Формат: кружок + дистанция того же цвета")
 
 T5:CreateSection("Инфо")
-T5:CreateLabel("OLLIE HUB v23  |  Project Delta")
+T5:CreateLabel("OLLIE HUB v24  |  Project Delta")
 T5:CreateLabel("Toggle UI: K     Aimbot: ПКМ")
 T5:CreateLabel("ESP: без мигания | дистанция в STUDS (st)")
 T5:CreateLabel("Игроки 600st / NPC 500st / лут 300st по умолчанию")
