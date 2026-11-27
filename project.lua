@@ -588,40 +588,41 @@ end
 local function hookContainerAttrs(c)
     if WatchedContainers[c] then return end
     WatchedContainers[c] = true
+    -- Метка времени: игнорируем ChildRemoved первые 2 секунды после хука
+    -- (сервер чистит инвентарь при инициализации в этом окне)
+    local hookedAt = tick()
 
-    local hasCSL = c:GetAttribute("CanSpawnLoot") ~= nil
-    if hasCSL then
-        pcall(function()
-            local conn = c:GetAttributeChangedSignal("CanSpawnLoot"):Connect(function()
-                if c:GetAttribute("CanSpawnLoot") == false then
-                    purgeContainer(c, true)
-                end
-            end)
-            table.insert(AttrConns, conn)
+    -- CanSpawnLoot: подписываемся всегда через AttributeChanged — атрибут
+    -- может появиться позже при инициализации контейнера сервером
+    pcall(function()
+        local conn = c:GetAttributeChangedSignal("CanSpawnLoot"):Connect(function()
+            if c:GetAttribute("CanSpawnLoot") == false then
+                purgeContainer(c, true)
+            end
         end)
-    end
+        table.insert(AttrConns, conn)
+    end)
 
-    -- IsOpened — только когда CanSpawnLoot вообще нет
-    local hasIO = c:GetAttribute("IsOpened") ~= nil
-    if hasIO and not hasCSL then
-        pcall(function()
-            local conn = c:GetAttributeChangedSignal("IsOpened"):Connect(function()
-                if c:GetAttribute("IsOpened") == true then
-                    purgeContainer(c, true)
-                end
-            end)
-            table.insert(AttrConns, conn)
+    -- IsOpened: подписываемся параллельно — не взаимоисключающе
+    pcall(function()
+        local conn = c:GetAttributeChangedSignal("IsOpened"):Connect(function()
+            if c:GetAttribute("IsOpened") == true then
+                purgeContainer(c, true)
+            end
         end)
-    end
+        table.insert(AttrConns, conn)
+    end)
 
-    -- Inventory.ChildRemoved — ТОЛЬКО для контейнера открытого игроком
+    -- Inventory.ChildRemoved: временной фильтр вместо PlayerOpened —
+    -- первые 2 сек после хука игнорируем (серверная инициализация),
+    -- после — опустевший инвентарь = открыт
     local inv = c:FindFirstChild("Inventory")
     if inv then
         local conn2 = inv.ChildRemoved:Connect(function()
-            task.delay(0.05, function()
-                if inv and inv.Parent
-                   and PlayerOpened[c]
-                   and #inv:GetChildren() == 0 then
+            task.delay(0.1, function()
+                if not (inv and inv.Parent) then return end
+                if tick() - hookedAt < 2 then return end  -- окно инициализации
+                if #inv:GetChildren() == 0 then
                     purgeContainer(c, true)
                 end
             end)
