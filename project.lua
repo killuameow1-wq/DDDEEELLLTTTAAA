@@ -1,30 +1,15 @@
 -- ╔══════════════════════════════════════════════════════════════════╗
--- ║        OLLIE HUB v18  ·  Project Delta  ·  7336302630          ║
+-- ║        OLLIE HUB v18.1  ·  Project Delta  ·  7336302630         ║
 -- ║        Delta Executor / Mobile  ·  Rayfield GUI  ·  Luau        ║
 -- ║                                                                  ║
--- ║  Changelog vs v17:                                               ║
--- ║  ИСПРАВЛЕНО:                                                     ║
--- ║  • [БАГ] ESP ящиков не пропадало: watchContainer использовал    ║
--- ║    pcall на весь блок — ошибка в GetAttributeChangedSignal       ║
--- ║    глотилась, соединение не создавалось → теперь pcall только   ║
--- ║    на GetAttributeChangedSignal отдельно, с fallback-флагом      ║
--- ║  • drawLootLayer: итерация pairs + killLootDraw модифицировала   ║
--- ║    таблицу — собираем dead-лист сначала, потом чистим           ║
--- ║  • updateLootCache: контейнеры без атрибута CanSpawnLoot теперь ║
--- ║    не роняют watchContainer                                       ║
--- ║  • AttrConns: старые соединения чистятся при переподключении     ║
--- ║  ИЗМЕНЕНО:                                                        ║
--- ║  • Лут ESP — 3 категории по типу ящика:                         ║
--- ║    Военные (Military/Weapon/Ammo/Gun) → жёлтые круги            ║
--- ║    Медицинские + еда (Med/Food/Water)  → зелёные круги          ║
--- ║    Hidden/скрытые                      → красные круги          ║
--- ║    Прочие                              → серые круги            ║
--- ║  • Формат ESP лута: только круг + дистанция (без названия ящика)║
--- ║  • Круг рисуется через Drawing Circle (не Square-dot)           ║
+-- ║  v18.1 PATCH:                                                    ║
+-- ║  • ESP контейнеров/трупов гаснет МГНОВЕННО при открытии         ║
+-- ║  • Хук на ProximityPrompt.PromptTriggered — до обновления        ║
+-- ║    атрибутов, ESP умирает в том же кадре                         ║
+-- ║  • Blacklist OpenedContainers — открыл ИЛИ закрыл → ESP нет      ║
+-- ║  • Backup: CanSpawnLoot==false / IsOpened==true                  ║
+-- ║  • Трупы через тот же хук (Prompt / ClickDetector)               ║
 -- ╚══════════════════════════════════════════════════════════════════╝
-
--- Language: Luau | Platform: Roblox (Delta Executor, Mobile)
--- Target: Project Delta (Place 7336302630) | Build: v18
 
 local Players    = game:GetService("Players")
 local Workspace  = game:GetService("Workspace")
@@ -34,9 +19,8 @@ local UIS        = game:GetService("UserInputService")
 local RS         = game:GetService("ReplicatedStorage")
 local LP         = Players.LocalPlayer
 
--- ── Drawing availability ──────────────────────────────────
 local D = Drawing
-if not D then warn("[OLLIE HUB v18] Drawing API недоступен"); return end
+if not D then warn("[OLLIE HUB v18.1] Drawing API недоступен"); return end
 
 local FONT = Drawing.Fonts
     and (Drawing.Fonts.Plex or Drawing.Fonts.Monospace or Drawing.Fonts.UI)
@@ -46,10 +30,6 @@ local CIRCLE_OK = pcall(function()
     local c = D.new("Circle"); c.Filled = true; c:Destroy()
 end)
 
--- ══════════════════════════════════════════════════════════
--- Категории контейнеров v18
--- ══════════════════════════════════════════════════════════
--- Возвращает: "military" | "medical" | "hidden" | "other"
 local MILITARY_KEYS = {"Military","Weapon","Ammo","Gun","Rifle","Pistol","Army","Soldier","Tactical","Crate"}
 local MEDICAL_KEYS  = {"Med","Food","Water","Eat","Heal","Health","Pharmacy","Aid","Drink","Kitchen","Grocery"}
 
@@ -66,19 +46,14 @@ local function containerCategory(name)
     return "other"
 end
 
--- Цвет по категории
 local CAT_COLOR = {
-    military = Color3.fromRGB(255, 220,  40),   -- жёлтый
-    medical  = Color3.fromRGB( 60, 220,  80),   -- зелёный
-    hidden   = Color3.fromRGB(255,  50,  50),   -- красный
-    other    = Color3.fromRGB(160, 160, 160),   -- серый
+    military = Color3.fromRGB(255, 220,  40),
+    medical  = Color3.fromRGB( 60, 220,  80),
+    hidden   = Color3.fromRGB(255,  50,  50),
+    other    = Color3.fromRGB(160, 160, 160),
 }
 
--- ══════════════════════════════════════════════════════════
--- Config
--- ══════════════════════════════════════════════════════════
 local CFG = {
-    -- Дистанции
     MaxDistPlayer   = 500,
     MaxDistNPC      = 400,
     LootMaxDist     = 300,
@@ -87,11 +62,7 @@ local CFG = {
     LootTextNear    = 13,
     LootTextFar     = 9,
     MinValue        = 0,
-
-    -- Радиус кружка лута (px на экране, не studs)
     LootDotRadius   = 5,
-
-    -- Цвета ESP персонажей
     ColPlayer       = Color3.fromRGB(100, 220, 255),
     ColNPC          = Color3.fromRGB(255, 155,  40),
     ColCorpse       = Color3.fromRGB(255,  70,  70),
@@ -104,9 +75,6 @@ local CFG = {
     ColWeaponText   = Color3.fromRGB(220, 210, 150),
     ColLookLine     = Color3.fromRGB(255, 255,  80),
     ColHitmarker    = Color3.fromRGB(255,  60,  60),
-    ColSkeleton     = nil,
-
-    -- Переключатели ESP
     ShowPlayers      = true,
     ShowNPCs         = true,
     ShowContainers   = true,
@@ -114,7 +82,6 @@ local CFG = {
     ShowDrops        = true,
     ShowExits        = true,
     ShowQuests       = true,
-
     ShowBoxes        = true,
     ShowBoxShadow    = true,
     ShowHP           = true,
@@ -126,17 +93,13 @@ local CFG = {
     ShowFOVCircle    = true,
     ShowDistance     = true,
     ShowName         = true,
-    ShowContainerTimer = false,  -- таймер скрыт (не нужен при кружке)
     CornerBox        = true,
-    ShowLootBg       = false,    -- фон убран (не нужен при кружке)
+    ShowLootBg       = false,
     RemoveWhenOpened = true,
-
-    -- Категории видимости
     ShowMilitary     = true,
     ShowMedical      = true,
     ShowHidden       = true,
     ShowOther        = true,
-
     ShowLookLine     = false,
     LookLineLen      = 8,
     ShowChams        = false,
@@ -144,28 +107,23 @@ local CFG = {
     ChamsNPCCol      = Color3.fromRGB(255, 130,  30),
     ChamsOutlineCol  = Color3.fromRGB(  0,   0,   0),
     ChamsDepthMode   = "AlwaysOnTop",
-
     ShowHitmarker    = true,
     HitmarkerSize    = 10,
     HitmarkerTime    = 0.25,
     ShowHitsound     = true,
     HitsoundVol      = 0.6,
-
     NoGrass          = false,
     NightMode        = false,
     Fullbright       = false,
     NoFog            = false,
-
     TextSize         = 13,
     BoxThick         = 1.5,
     HPBarW           = 4,
     CornerLen        = 0.28,
-
     RadarOn          = true,
     RadarSize        = 160,
     RadarRange       = 350,
     RadarPos         = "TopRight",
-
     AimOn            = false,
     AimFOV           = 120,
     AimSpeed         = 0.14,
@@ -178,7 +136,6 @@ local CFG = {
     AimLockDuration  = 0.5,
 }
 
--- ── Price / Weapon maps ────────────────────────────────────
 local PriceMap  = {}
 local WeaponSet = {}
 
@@ -215,11 +172,9 @@ local function invValue(inv)
     return t
 end
 
--- ── Camera ────────────────────────────────────────────────
 local Cam
 local function refreshCam() Cam = Workspace.CurrentCamera end
 
--- ── World-to-screen ───────────────────────────────────────
 local function w2s(world)
     if not Cam then return Vector2.new(), false end
     local sp, on = Cam:WorldToViewportPoint(world)
@@ -231,7 +186,6 @@ local function inFront(world)
     return Cam:WorldToViewportPoint(world).Z > 0
 end
 
--- ── Helpers ───────────────────────────────────────────────
 local function distM(pos)
     local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
     if not hrp then return 9999 end
@@ -278,7 +232,6 @@ local function smoothStep(t)
     return t * t * (3 - 2 * t)
 end
 
--- ── Screen-space AABB box ─────────────────────────────────
 local function getScreenBox(char)
     local head = char:FindFirstChild("Head")
     local hrp  = char:FindFirstChild("HumanoidRootPart")
@@ -299,9 +252,6 @@ local function getScreenBox(char)
     }
 end
 
--- ══════════════════════════════════════════════════════════
--- Drawing helpers
--- ══════════════════════════════════════════════════════════
 local function mkText(txt, col, pos, sz, alpha)
     local d = D.new("Text")
     d.Text=safeStr(txt); d.Color=col; d.Size=sz or CFG.TextSize
@@ -321,10 +271,8 @@ local function mkLine(col, thick, trans)
     l.Transparency=trans or 0.65; l.Visible=true; return {obj=l}
 end
 
--- v18: Drawing Circle для лута
 local function mkCircle(col, radius, filled, trans)
     if not CIRCLE_OK then
-        -- fallback: Square
         local s = D.new("Square"); s.Color=col; s.Filled=true
         s.Transparency=trans or 0.85; s.Visible=true
         return {obj=s, isSq=true}
@@ -369,7 +317,6 @@ local function setLine(e, fr, to, col, trans)
     if trans then e.obj.Transparency=trans end; e.obj.Visible=true
 end
 
--- ── Corner-box ────────────────────────────────────────────
 local function mkCornerLines(col)
     local t={}
     for i=1,8 do
@@ -397,7 +344,6 @@ end
 local function hideCorners(lines) for _,l in ipairs(lines) do hide(l) end end
 local function killCorners(lines) for _,l in ipairs(lines) do kill(l) end end
 
--- ── Skeleton ──────────────────────────────────────────────
 local SK15={
     {"Head","UpperTorso"},{"UpperTorso","LowerTorso"},
     {"UpperTorso","LeftUpperArm"},{"LeftUpperArm","LeftLowerArm"},
@@ -441,7 +387,6 @@ local function updateSkel(t, char, col)
     end
 end
 
--- ── Weapon lookup ─────────────────────────────────────────
 local WCache={}; local W_TTL=1.2
 local wCacheLastClean=0; local W_CLEAN_INT=30
 
@@ -485,9 +430,6 @@ local function getWeapon(player)
     WCache[player.Name]={w=w,t=now}; return w
 end
 
--- ══════════════════════════════════════════════════════════
--- NPC cache (2×/сек)
--- ══════════════════════════════════════════════════════════
 local NPCCache={}
 
 local function updateNPCCache()
@@ -507,17 +449,19 @@ local function updateNPCCache()
 end
 
 -- ══════════════════════════════════════════════════════════
--- Loot cache + watch
+-- v18.1 — OPEnED BLACKLIST + PROMPT HOOKS
 -- ══════════════════════════════════════════════════════════
 local LootCache={}
-local LootDraw={}            -- объявлен ДО watchContainer
+local LootDraw={}
 local WatchedContainers={}
 local AttrConns={}
+local PromptConns={}
 local lastWatchClean=0
 local WATCH_CLEAN_INT=10
 
--- ── killLootDraw: объявлен ПЕРВЫМ ─────────────────────────
--- v18 FIX: собираем dead-лист отдельно, не модифицируем при итерации
+-- Открытые контейнеры/трупы — ESP не возвращается никогда
+local OpenedContainers = setmetatable({}, {__mode="k"})
+
 local function killLootDraw(obj)
     local d=LootDraw[obj]
     if not d then return end
@@ -525,6 +469,13 @@ local function killLootDraw(obj)
     if d.lbl    then kill(d.lbl)    end
     if d.line   then kill(d.line)   end
     LootDraw[obj]=nil
+end
+
+local function purgeContainer(obj)
+    if not obj then return end
+    OpenedContainers[obj] = true
+    LootCache[obj] = nil
+    killLootDraw(obj)
 end
 
 local function killLootDrawDead()
@@ -535,53 +486,73 @@ local function killLootDrawDead()
     for _,obj in ipairs(dead) do killLootDraw(obj) end
 end
 
--- ── watchContainer v18 FIX ────────────────────────────────
--- pcall только на GetAttributeChangedSignal, не на весь блок
--- → ошибка «атрибута нет» не глотает соединение
-local function watchContainer(c)
+-- v18.1: цепляемся за ProximityPrompt / ClickDetector
+local function hookPrompt(c)
+    if PromptConns[c] then return true end
+    local prompt = c:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if prompt then
+        local ok = pcall(function()
+            local conn = prompt.PromptTriggered:Connect(function()
+                -- Мгновенно: как только игрок нажал кнопку — ESP в мусор
+                purgeContainer(c)
+            end)
+            table.insert(PromptConns[c], conn)
+        end)
+        if ok then
+            if not PromptConns[c] then PromptConns[c]={} end
+            return true
+        end
+    end
+    local cd = c:FindFirstChildWhichIsA("ClickDetector", true)
+    if cd then
+        local ok = pcall(function()
+            local conn = cd.MouseClick:Connect(function()
+                purgeContainer(c)
+            end)
+            if not PromptConns[c] then PromptConns[c]={} end
+            table.insert(PromptConns[c], conn)
+        end)
+        if ok then return true end
+    end
+    return false
+end
+
+-- v18.1: атрибутный fallback (если prompt отсутствует / не сработал)
+local function hookContainerAttrs(c)
     if WatchedContainers[c] then return end
     WatchedContainers[c] = true
 
-    -- Пробуем подписаться на сигнал атрибута
-    local conn_ok, conn_err = pcall(function()
+    local ok = pcall(function()
         local conn = c:GetAttributeChangedSignal("CanSpawnLoot"):Connect(function()
-            if CFG.RemoveWhenOpened and c:GetAttribute("CanSpawnLoot") == false then
-                LootCache[c] = nil
-                killLootDraw(c)   -- моментальное удаление ESP
-            end
+            if c:GetAttribute("CanSpawnLoot") == false then purgeContainer(c) end
         end)
         table.insert(AttrConns, conn)
     end)
-    -- conn_ok == false означает: атрибута "CanSpawnLoot" нет у этого контейнера
-    -- Пробуем альтернативный атрибут "IsOpened" / "Opened"
-    if not conn_ok then
+    if not ok then
         pcall(function()
             local conn = c:GetAttributeChangedSignal("IsOpened"):Connect(function()
-                if CFG.RemoveWhenOpened and c:GetAttribute("IsOpened") == true then
-                    LootCache[c] = nil
-                    killLootDraw(c)
-                end
+                if c:GetAttribute("IsOpened") == true then purgeContainer(c) end
             end)
             table.insert(AttrConns, conn)
         end)
     end
 
-    -- Fallback: ChildRemoved на Inventory (контейнер полностью опустел)
     local inv = c:FindFirstChild("Inventory")
     if inv then
         local conn2 = inv.ChildRemoved:Connect(function()
-            if CFG.RemoveWhenOpened then
-                -- небольшая задержка чтобы инвентарь успел обновиться
-                task.delay(0.05, function()
-                    if inv and #inv:GetChildren() == 0 then
-                        LootCache[c] = nil
-                        killLootDraw(c)
-                    end
-                end)
-            end
+            task.delay(0.05, function()
+                if inv and inv.Parent and #inv:GetChildren() == 0 then
+                    purgeContainer(c)
+                end
+            end)
         end)
         table.insert(AttrConns, conn2)
     end
+end
+
+local function watchContainer(c)
+    hookContainerAttrs(c)
+    hookPrompt(c)
 end
 
 local function cleanWatchedContainers()
@@ -596,10 +567,13 @@ local function cleanWatchedContainers()
         WatchedContainers[c]=nil
         LootCache[c]=nil
         killLootDraw(c)
+        if PromptConns[c] then
+            for _,conn in ipairs(PromptConns[c]) do pcall(function() conn:Disconnect() end) end
+            PromptConns[c]=nil
+        end
     end
 end
 
--- ── updateLootCache ───────────────────────────────────────
 local function updateLootCache()
     local newCache={}
     local maxD=CFG.LootMaxDist
@@ -607,19 +581,22 @@ local function updateLootCache()
     local root=Workspace:FindFirstChild("Containers")
     if root and CFG.ShowContainers then
         for _,c in ipairs(root:GetChildren()) do
-            -- v18: watchContainer ПЕРЕД любыми проверками
+            -- v18.1: открыт — выкидываем сразу, до любых проверок
+            if OpenedContainers[c] then continue end
+
             pcall(watchContainer, c)
 
             if CFG.RemoveWhenOpened then
-                -- проверяем оба возможных атрибута
                 local csl = c:GetAttribute("CanSpawnLoot")
                 local iop = c:GetAttribute("IsOpened")
-                if csl == false then continue end
-                if iop == true  then continue end
-                -- если CanSpawnLoot вообще нет — проверяем инвентарь
+                if csl == false then OpenedContainers[c]=true; killLootDraw(c); continue end
+                if iop == true  then OpenedContainers[c]=true; killLootDraw(c); continue end
                 if csl == nil then
                     local inv2 = c:FindFirstChild("Inventory")
-                    if inv2 and #inv2:GetChildren() == 0 then continue end
+                    if inv2 and #inv2:GetChildren() == 0 then
+                        -- пустой контейнер без атрибута — не открытый, но и лута нет.
+                        -- Не выкидываем: CanSpawnLoot мог появиться позже.
+                    end
                 end
             end
 
@@ -628,7 +605,6 @@ local function updateLootCache()
             local cname=cleanName(c:GetAttribute("DisplayName"), c.Name)
             local cat=containerCategory(cname)
 
-            -- фильтр по категории
             if cat=="military" and not CFG.ShowMilitary then continue end
             if cat=="medical"  and not CFG.ShowMedical  then continue end
             if cat=="hidden"   and not CFG.ShowHidden   then continue end
@@ -639,10 +615,10 @@ local function updateLootCache()
         end
     end
 
-    -- DroppedItems (трупы и дропы)
     local droots=Workspace:FindFirstChild("DroppedItems")
     if droots then
         for _,dr in ipairs(droots:GetChildren()) do
+            if OpenedContainers[dr] then continue end
             local pos=getPos(dr); if not pos then continue end
             local dm=distM(pos); if dm>maxD then continue end
             local name=cleanName(dr:GetAttribute("DisplayName"),dr.Name)
@@ -650,9 +626,16 @@ local function updateLootCache()
             local inv=dr:FindFirstChild("Inventory")
             local cnt=inv and #inv:GetChildren() or 0
             local val=invValue(inv)
+
             if isCorpse then
                 if not CFG.ShowCorpses then continue end
-                if cnt==0 and CFG.RemoveWhenOpened then continue end
+                -- труп — тоже цепляем prompt, чтобы "облутал → исчез"
+                pcall(watchContainer, dr)
+                if cnt==0 and CFG.RemoveWhenOpened then
+                    OpenedContainers[dr]=true
+                    killLootDraw(dr)
+                    continue
+                end
                 newCache[dr]={pos=pos,col=CFG.ColCorpse,ltype="corpse",dist=dm,distStr=dm.."m",
                               label=name.." "..cnt.."шт"}
             else
@@ -665,7 +648,6 @@ local function updateLootCache()
         end
     end
 
-    -- ExitLocations
     local no=Workspace:FindFirstChild("NoCollision")
     local ex=no and no:FindFirstChild("ExitLocations")
     if ex and CFG.ShowExits then
@@ -676,7 +658,6 @@ local function updateLootCache()
         end
     end
 
-    -- QuestItems
     local qroot=Workspace:FindFirstChild("QuestItems")
     if qroot and CFG.ShowQuests then
         for _,q in ipairs(qroot:GetChildren()) do
@@ -692,11 +673,6 @@ local function updateLootCache()
     cleanWatchedContainers()
 end
 
--- ══════════════════════════════════════════════════════════
--- Loot drawing v18
--- Контейнеры: только круг (outline) + дистанция того же цвета
--- Прочее: круг filled + короткий label
--- ══════════════════════════════════════════════════════════
 local _sortBuf={}
 local _sortN=0
 
@@ -712,15 +688,14 @@ end
 
 local function drawLootLayer()
     if not Cam then return end
-
-    -- v18 FIX: dead-лист отдельно, не модифицируем LootDraw при итерации
     killLootDrawDead()
 
-    -- Собираем буфер
     _sortN=0
     for obj,data in pairs(LootCache) do
-        _sortN=_sortN+1
-        _sortBuf[_sortN]={obj=obj,data=data}
+        if not OpenedContainers[obj] then
+            _sortN=_sortN+1
+            _sortBuf[_sortN]={obj=obj,data=data}
+        end
     end
     for i=_sortN+1,#_sortBuf do _sortBuf[i]=nil end
 
@@ -757,8 +732,6 @@ local function drawLootLayer()
         local isContainer=data.ltype=="container"
 
         if not LootDraw[obj] then
-            -- Контейнер: outline-круг (не filled)
-            -- Прочее: filled-круг
             local circ=mkCircle(col, CFG.LootDotRadius, not isContainer, 1-alpha*0.15)
             LootDraw[obj]={
                 circle=circ,
@@ -768,15 +741,12 @@ local function drawLootLayer()
         end
         local dd=LootDraw[obj]
 
-        -- Радиус кружка: чуть больше для контейнеров
         local rad = isContainer and (CFG.LootDotRadius+1) or CFG.LootDotRadius
         setCircle(dd.circle, sp, col, rad, 1-(alpha*0.1))
 
-        -- Дистанция под кружком, того же цвета
         local distLabel = data.distStr or (dist.."m")
         setT(dd.lbl, distLabel, col, Vector2.new(sp.X, sp.Y+rad+3), textSz, alpha)
 
-        -- Линия к ценному луту (только если включена и не контейнер)
         if CFG.ShowLootLines and not isContainer then
             if not dd.line then dd.line=mkLine(col,1,0.4) end
             local sb=getScreenBottom()
@@ -787,9 +757,6 @@ local function drawLootLayer()
     end
 end
 
--- ══════════════════════════════════════════════════════════
--- Chams
--- ══════════════════════════════════════════════════════════
 local ChamObjs={}
 
 local function ensureChams(char,col,outCol)
@@ -816,9 +783,6 @@ local function cleanChams()
     end
 end
 
--- ══════════════════════════════════════════════════════════
--- Hitmarker
--- ══════════════════════════════════════════════════════════
 local HM_LINES={}; local HM_POOL={}
 
 local function getHMLines()
@@ -900,9 +864,6 @@ local function connectHitEvent()
     if not tryConnect() then hitConn=RunService.Heartbeat:Connect(function() end) end
 end
 
--- ══════════════════════════════════════════════════════════
--- Look Line
--- ══════════════════════════════════════════════════════════
 local LookLines={}
 
 local function updateLookLine(char)
@@ -924,9 +885,6 @@ local function cleanLookLines()
     end
 end
 
--- ══════════════════════════════════════════════════════════
--- Char tracking
--- ══════════════════════════════════════════════════════════
 local Tracked={}; local Running=false
 
 local function killEntry(o)
@@ -1028,16 +986,13 @@ local function updateCharESP(key, char, hum, dist, isPlayer, sb)
         kill(t.hpOut); t.hpOut=nil; kill(t.hpBg); t.hpBg=nil; kill(t.hpFill); t.hpFill=nil
     end
 
-    if CFG.ShowSkeleton then updateSkel(t,char,CFG.ColSkeleton or col) else clearSkel(t) end
+    if CFG.ShowSkeleton then updateSkel(t,char,col) else clearSkel(t) end
     updateLookLine(char)
     if CFG.ShowChams then
         ensureChams(char, isPlayer and CFG.ChamsPlayerCol or CFG.ChamsNPCCol, CFG.ChamsOutlineCol)
     else removeChams(char) end
 end
 
--- ══════════════════════════════════════════════════════════
--- Scanners
--- ══════════════════════════════════════════════════════════
 local function scanPlayers(sb)
     if not CFG.ShowPlayers then
         for _,p in ipairs(Players:GetPlayers()) do
@@ -1082,9 +1037,6 @@ local function scanNPCs(sb)
     end
 end
 
--- ══════════════════════════════════════════════════════════
--- Radar
--- ══════════════════════════════════════════════════════════
 local RadObjs={}; local Blips={}; local BlipN=0
 
 local function getBlip()
@@ -1186,9 +1138,6 @@ local function drawRadar()
     end
 end
 
--- ══════════════════════════════════════════════════════════
--- Lighting / No Grass
--- ══════════════════════════════════════════════════════════
 local origL={
     Brightness=Lighting.Brightness, FogEnd=Lighting.FogEnd,
     FogStart=Lighting.FogStart, ClockTime=Lighting.ClockTime, Ambient=Lighting.Ambient,
@@ -1214,9 +1163,6 @@ local function applyNoGrass()
     terrain.Decoration=not CFG.NoGrass
 end
 
--- ══════════════════════════════════════════════════════════
--- Inventory Viewer
--- ══════════════════════════════════════════════════════════
 local InvGui=nil
 
 local function showInventory(player)
@@ -1277,9 +1223,6 @@ local function showInventory(player)
     scroll.CanvasSize=UDim2.new(0,0,0,math.max(#items*28,10)); InvGui=sg
 end
 
--- ══════════════════════════════════════════════════════════
--- Aimbot
--- ══════════════════════════════════════════════════════════
 local aimTarget=nil; local aimLockUntil=0; local fovObj=nil; local prevTargetHP=nil
 
 local function updateFOV()
@@ -1361,9 +1304,6 @@ local function updateAim()
     end
 end
 
--- ══════════════════════════════════════════════════════════
--- Render loop
--- ══════════════════════════════════════════════════════════
 local lastLoot=0; local LOOT_INT=0.5; local conn=nil
 
 local function renderFrame()
@@ -1379,9 +1319,6 @@ local function renderFrame()
     pcall(drawLootLayer); pcall(drawRadar); pcall(updateAim); pcall(updateHitmarkers)
 end
 
--- ══════════════════════════════════════════════════════════
--- Start / Stop
--- ══════════════════════════════════════════════════════════
 function StartHub()
     if Running then return end; Running=true
     buildPriceMap(); buildWeaponSet()
@@ -1398,6 +1335,10 @@ function StopHub()
     for obj in pairs(LootDraw) do killLootDraw(obj) end; LootDraw={}; LootCache={}
     for _,c in ipairs(AttrConns) do pcall(function() c:Disconnect() end) end
     table.clear(AttrConns); table.clear(WatchedContainers)
+    for c, conns in pairs(PromptConns) do
+        for _,conn in ipairs(conns) do pcall(function() conn:Disconnect() end) end
+    end
+    PromptConns={}
     for _,l in pairs(LookLines) do kill(l) end; LookLines={}
     for char in pairs(ChamObjs) do removeChams(char) end; ChamObjs={}
     for _,entry in ipairs(HM_LINES) do for _,l in ipairs(entry.lines) do l.Visible=false end end
@@ -1414,28 +1355,23 @@ function StopHub()
     NPCCache={}; applyLighting()
 end
 
--- ══════════════════════════════════════════════════════════
--- GUI (Rayfield)
--- ══════════════════════════════════════════════════════════
 local RF
 do
     local ok,lib=pcall(function()
         return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
     end)
     if ok and lib then RF=lib
-    else warn("[OLLIE HUB v18] Rayfield недоступен"); StartHub(); return end
+    else warn("[OLLIE HUB v18.1] Rayfield недоступен"); StartHub(); return end
 end
 
 local Win=RF:CreateWindow({
-    Name="OLLIE HUB  v18", LoadingTitle="OLLIE HUB",
-    LoadingSubtitle="Project Delta  v18", Theme="Default",
+    Name="OLLIE HUB  v18.1", LoadingTitle="OLLIE HUB",
+    LoadingSubtitle="Project Delta  v18.1", Theme="Default",
     ToggleUIKeybind="K", ConfigurationSaving={Enabled=false},
     Discord={Enabled=false}, KeySystem=false,
 })
 
--- ════ Tab: ESP ════
 local T1=Win:CreateTab("ESP","eye")
-
 T1:CreateSection("Контейнеры")
 T1:CreateToggle({Name="ESP контейнеров",   CurrentValue=CFG.ShowContainers, Flag="ShowContainers",
     Callback=function(v) CFG.ShowContainers=v end})
@@ -1447,7 +1383,7 @@ T1:CreateToggle({Name="Скрытые (красные)", CurrentValue=CFG.ShowHi
     Callback=function(v) CFG.ShowHidden=v end})
 T1:CreateToggle({Name="Прочие (серые)",    CurrentValue=CFG.ShowOther,      Flag="ShowOther",
     Callback=function(v) CFG.ShowOther=v end})
-T1:CreateToggle({Name="Скрывать открытые", CurrentValue=CFG.RemoveWhenOpened,Flag="RemoveWhenOpened",
+T1:CreateToggle({Name="Скрывать открытые (мгновенно)", CurrentValue=CFG.RemoveWhenOpened,Flag="RemoveWhenOpened",
     Callback=function(v) CFG.RemoveWhenOpened=v end})
 T1:CreateSlider({Name="Размер кружка",  Range={3,14}, Increment=1, CurrentValue=CFG.LootDotRadius,
     Flag="LootDotRadius", Callback=function(v) CFG.LootDotRadius=v end})
@@ -1501,7 +1437,6 @@ T1:CreateSlider({Name="Толщина бокса", Range={1,4},  Increment=1, Cu
 T1:CreateSlider({Name="Ширина HP бара",Range={2,8},  Increment=1, CurrentValue=CFG.HPBarW,
     Flag="HPBarW",   Callback=function(v) CFG.HPBarW=v   end})
 
--- ════ Tab: Combat ════
 local T6=Win:CreateTab("Combat","sword")
 T6:CreateSection("Hitmarker")
 T6:CreateToggle({Name="Хитмаркер",   CurrentValue=CFG.ShowHitmarker, Flag="ShowHitmarker", Callback=function(v) CFG.ShowHitmarker=v end})
@@ -1515,7 +1450,6 @@ T6:CreateSlider({Name="Громкость",    Range={0,10}, Increment=1,
     CurrentValue=math.floor(CFG.HitsoundVol*10), Flag="HitsoundVol",
     Callback=function(v) CFG.HitsoundVol=v/10 end})
 
--- ════ Tab: Radar ════
 local T2=Win:CreateTab("Radar","radar")
 T2:CreateToggle({Name="Радар", CurrentValue=CFG.RadarOn, Flag="RadarOn", Callback=function(v) CFG.RadarOn=v end})
 T2:CreateSlider({Name="Размер",    Range={100,280}, Increment=10, CurrentValue=CFG.RadarSize,
@@ -1525,7 +1459,6 @@ T2:CreateSlider({Name="Дальность", Range={100,700}, Increment=25, Suffi
 T2:CreateDropdown({Name="Позиция", Options={"TopRight","TopLeft","BottomRight"},
     CurrentOption={CFG.RadarPos}, Flag="RadarPos", Callback=function(v) CFG.RadarPos=v[1] end})
 
--- ════ Tab: Visual ════
 local T3=Win:CreateTab("Visual","sun")
 T3:CreateToggle({Name="Fullbright", CurrentValue=CFG.Fullbright, Flag="Fullbright",
     Callback=function(v) CFG.Fullbright=v; if v then CFG.NightMode=false end; applyLighting() end})
@@ -1534,7 +1467,6 @@ T3:CreateToggle({Name="Night Mode", CurrentValue=CFG.NightMode,  Flag="NightMode
 T3:CreateToggle({Name="No Fog",     CurrentValue=CFG.NoFog,   Flag="NoFog",   Callback=function(v) CFG.NoFog=v;   applyLighting() end})
 T3:CreateToggle({Name="No Grass",   CurrentValue=CFG.NoGrass, Flag="NoGrass", Callback=function(v) CFG.NoGrass=v; applyNoGrass()  end})
 
--- ════ Tab: Aimbot ════
 local T4=Win:CreateTab("Aimbot","crosshair")
 T4:CreateToggle({Name="Aimbot (ПКМ)",   CurrentValue=CFG.AimOn,         Flag="AimOn",         Callback=function(v) CFG.AimOn=v         end})
 T4:CreateToggle({Name="FOV окружность", CurrentValue=CFG.ShowFOVCircle, Flag="ShowFOVCircle", Callback=function(v) CFG.ShowFOVCircle=v end})
@@ -1555,7 +1487,6 @@ T4:CreateDropdown({Name="Часть тела", Options={"Head","UpperTorso","Tor
     CurrentOption={CFG.AimPart}, Flag="AimPart",
     Callback=function(v) CFG.AimPart=v[1]; aimTarget=nil end})
 
--- ════ Tab: Main ════
 local T5=Win:CreateTab("Main","home")
 T5:CreateSection("Управление")
 T5:CreateButton({Name="Start",           Callback=function() StartHub()                        end})
@@ -1571,19 +1502,3 @@ local selectedInvPlayer=nil
 T5:CreateDropdown({Name="Игрок", Options=invPlayerOptions, CurrentOption={"— выбрать —"},
     Flag="InvPlayer", Callback=function(v) selectedInvPlayer=Players:FindFirstChild(v[1]) end})
 T5:CreateButton({Name="Показать инвентарь", Callback=function() showInventory(selectedInvPlayer) end})
-
-T5:CreateSection("Цвета ESP ящиков")
-T5:CreateLabel("Военные / оружие → жёлтый кружок")
-T5:CreateLabel("Медицина / еда   → зелёный кружок")
-T5:CreateLabel("Hidden / скрытые → красный кружок")
-T5:CreateLabel("Прочие           → серый кружок")
-T5:CreateLabel("Формат: кружок + дистанция того же цвета")
-
-T5:CreateSection("Инфо")
-T5:CreateLabel("OLLIE HUB v18  |  Project Delta")
-T5:CreateLabel("Toggle UI: K     Aimbot: ПКМ")
-T5:CreateLabel("Fix: ESP ящика исчезает мгновенно")
-T5:CreateLabel("Fix: 3 fallback на открытие контейнера")
-T5:CreateLabel("Fix: dead-лист при чистке LootDraw")
-
-StartHub()
