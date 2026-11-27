@@ -26,6 +26,8 @@ local UIS        = game:GetService("UserInputService")
 local RS         = game:GetService("ReplicatedStorage")
 local LP         = Players.LocalPlayer
 
+print("[OLLIE HUB] Z-fix active")
+
 -- ── Drawing availability ──────────────────────────────────
 local D = Drawing
 if not D then warn("[OLLIE HUB v22] Drawing API недоступен"); return end
@@ -37,7 +39,6 @@ local FONT = Drawing.Fonts
 local CIRCLE_OK = pcall(function()
     local c = D.new("Circle"); c.Filled = true; c:Destroy()
 end)
-    local CAM_Z_SIGN = -1
 -- ══════════════════════════════════════════════════════════
 -- Категории контейнеров v18
 -- ══════════════════════════════════════════════════════════
@@ -228,9 +229,9 @@ local function refreshCam() Cam = Workspace.CurrentCamera end
 -- ── World-to-screen ───────────────────────────────────────
 local function w2s(world)
     if not Cam then return Vector2.new(), false end
-    local sp, on = Cam:WorldToViewportPoint(world)
-    -- Z < 0 = перед камерой в Roblox
-return Vector2.new(sp.X, sp.Y), on and (sp.Z * CAM_Z_SIGN) < 0
+    local sp = Cam:WorldToViewportPoint(world)
+    if sp.Z <= 0 then return Vector2.new(sp.X, sp.Y), false end
+    return Vector2.new(sp.X, sp.Y), true
 end
 
 local function inFront(world)
@@ -305,7 +306,7 @@ local function getScreenBox(char)
     local spBot = Cam:WorldToViewportPoint(hrpBot)
     -- В Roblox WorldToViewportPoint: Z < 0 = перед камерой, Z > 0 = за спиной.
     -- Показываем box только когда персонаж ПЕРЕД камерой.
-    if spTop.Z * CAM_Z_SIGN >= 0 or spBot.Z * CAM_Z_SIGN >= 0 then return nil end
+    if spTop.Z <= 0 or spBot.Z <= 0 then return nil end
 
     local topSp = Vector2.new(spTop.X, math.min(spTop.Y, spBot.Y))
     local botSp = Vector2.new(spBot.X, math.max(spTop.Y, spBot.Y))
